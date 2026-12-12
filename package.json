@@ -1,33 +1,22 @@
 {
-  "name": "chess-rep",
+  "name": "overture",
+  "version": "0.1.0",
   "private": true,
-  "version": "0.0.0",
+  "description": "Overture — Minimalist chess opening studio with canonical FEN repertoires, FSRS-6 spaced repetition, and Hyperion NNUE analysis.",
   "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "lint": "eslint .",
-    "preview": "vite preview"
-  },
-  "dependencies": {
-    "@supabase/supabase-js": "^2.89.0",
-    "chess.js": "^1.4.0",
-    "chessboardjsx": "^2.4.7",
-    "lucide-react": "^0.562.0",
-    "react": "^18.2.0",
-    "react-dom": "^18.2.0",
-    "react-router-dom": "^7.11.0",
-    "uuid": "^13.0.0"
+    "test": "bun test packages/",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev:server": "bun --watch apps/server/src/index.ts",
+    "dev:web": "bun run --cwd apps/web dev",
+    "build:web": "bun run --cwd apps/web build"
   },
   "devDependencies": {
-    "@eslint/js": "^9.39.1",
-    "@types/react": "^19.2.5",
-    "@types/react-dom": "^19.2.3",
-    "@vitejs/plugin-react": "^5.1.1",
-    "eslint": "^9.39.1",
-    "eslint-plugin-react-hooks": "^7.0.1",
-    "eslint-plugin-react-refresh": "^0.4.24",
-    "globals": "^16.5.0",
-    "vite": "^7.2.4"
+    "@types/bun": "^1.3.0",
+    "typescript": "^5.9.0"
   }
 }

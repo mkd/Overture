@@ -1,52 +1,21 @@
-# ChessRep
+# Overture
 
-A sleek, mobile-responsive React application for building and practicing your chess opening repertoire using spaced repetition.
+A minimalist, distraction-free chess opening repertoire studio built for Web and native iOS/iPadOS — combining canonical FEN opening graphs, FSRS-6 spaced repetition, and server-side Hyperion NNUE analysis.
 
-## Features
+## Monorepo Layout
 
-- **Opening Explorer**: Intuitive interface to build and analyze your repertoire.
-- **Tree Structure**: Supports unlimited variations, comments, and annotations (?!, !!, etc).
-- **Practice Mode**: Uses a Spaced Repetition logic (Leitner system) to prioritize moves you struggle with.
-- **Cloud Sync**: Seamlessly syncs your repertoire across devices using Supabase.
-- **User Accounts**: Registration and Login system to protect your data.
-- **Mobile First**: Optimized layout for mobile usage (iPhone PWA ready).
-- **Dark Mode**: Premium, OLED-friendly dark theme.
+- `packages/core`: Shared TypeScript domain engine — canonical FEN normalization, transposition-aware DAG, PGN parser/serializer, FSRS-6 scheduler, 1-to-3 move contextual drill generator, and `Lines Memorized` analytics.
+- `apps/server`: Bun + TypeScript API, PostgreSQL 16 storage, Hyperion UCI worker pool, and Stripe + StoreKit 2 entitlements *(Milestone 2)*.
+- `apps/web`: Minimalist responsive React + TypeScript studio served at `https://cmc-growth.com/overture/` *(Milestone 3)*.
+- `apps/ios`: Native SwiftUI app for iOS 27 / iPadOS 27 with Liquid Glass chrome *(Milestone 4)*.
+- `deploy`: Docker Compose & Caddy deployment configuration for `debserv`.
 
-## Tech Stack
+## Development
 
-- **Frontend**: React (Vite)
-- **Logic**: `chess.js`
-- **Visualization**: `chessboardjsx`
-- **Backend/DB**: Supabase (PostgreSQL + Auth)
-- **State**: `react-router-dom` (Routing), Context API (Auth)
-- **Icons**: `lucide-react`
+```bash
+bun install
+bun run typecheck
+bun test
+```
 
-## Getting Started
-
-1. **Install Dependencies**:
-   ```bash
-   npm install
-   ```
-
-2. **Run Locally**:
-   ```bash
-   npm run dev
-   ```
-   Open [http://localhost:5173](http://localhost:5173) in your browser.
-
-3. **Supabase Setup**:
-   - Create a project at [supabase.com](https://supabase.com).
-   - Run the SQL setup script (`supabase_setup.sql`) in your project's SQL Editor.
-   - Copy `.env.example` to `.env` and add your `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
-
-4. **Build for Production**:
-   ```bash
-   npm run build
-   ```
-
-## Usage
-
-1. **Dashboard**: Sign up/Log in to access your repertoire.
-2. **Explorer**: Add moves to your White or Black repertoire.
-3. **Practice**: Review due moves. The app tracks your success rate and schedules "Correct" moves further into the future.
-
+> **History Note:** The previous ChessRep v1.0 prototype is preserved at git tag `v1.0-chessrep`.
