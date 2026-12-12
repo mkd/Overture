@@ -1,21 +1,82 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { BookOpen, Brain, Plus, User, LogOut, Settings } from 'lucide-react';
+import { BookOpen, Brain, User, LogOut, Settings } from 'lucide-react';
 
-import { loadRepertoire } from '../utils/storage';
+import { loadRepertoire, onRepertoireChange } from '../utils/storage';
 
 import { useAuth } from '../components/AuthProvider';
 import AuthForm from '../components/AuthForm';
 import ProfileModal from '../components/ProfileModal';
 
+const toLocalDateKey = (ts) => {
+    const d = new Date(ts);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+};
+
 export default function Home() {
     const { user, loading, signOut } = useAuth();
-    // const user = { email: 'tester@chessrep.com', user_metadata: { full_name: 'Tester' } }; const loading = false; // MOCK FOR TESTING
-    const repertoire = loadRepertoire();
+    const [repertoire, setRepertoire] = useState(() => loadRepertoire());
+    const [now, setNow] = useState(() => Date.now());
     const savedTrees = repertoire.savedVariations || [];
 
     const [isMenuOpen, setIsMenuOpen] = useState(false);
     const [isProfileOpen, setIsProfileOpen] = useState(false);
+
+    useEffect(() => {
+        return onRepertoireChange((nextRep) => {
+            setNow(Date.now());
+            setRepertoire(nextRep);
+        });
+    }, []);
+
+    const stats = useMemo(() => {
+        let due = 0;
+        let newMoves = 0;
+        let learned = 0;
+        const reviewDays = new Set();
+
+        const traverse = (node, side, depth) => {
+            if (depth >= 1) {
+                const isPlayerMove = side === 'white' ? depth % 2 === 1 : depth % 2 === 0;
+                if (isPlayerMove) {
+                    const box = node.learning?.box || 0;
+                    const nextReview = node.learning?.nextReview || 0;
+                    if (box > 0) {
+                        learned++;
+                    } else {
+                        newMoves++;
+                    }
+                    if (nextReview <= now) {
+                        due++;
+                    }
+                    if (node.learning?.lastReviewed) {
+                        reviewDays.add(toLocalDateKey(node.learning.lastReviewed));
+                    }
+                }
+            }
+            if (node.children) {
+                node.children.forEach(child => traverse(child, side, depth + 1));
+            }
+        };
+
+        if (repertoire.white) traverse(repertoire.white, 'white', 0);
+        if (repertoire.black) traverse(repertoire.black, 'black', 0);
+
+        let streak = 0;
+        const cursor = new Date(now);
+        if (!reviewDays.has(toLocalDateKey(cursor.getTime()))) {
+            cursor.setDate(cursor.getDate() - 1);
+        }
+        while (reviewDays.has(toLocalDateKey(cursor.getTime()))) {
+            streak++;
+            cursor.setDate(cursor.getDate() - 1);
+        }
+
+        return { due, newMoves, learned, streak };
+    }, [repertoire, now]);
 
     if (loading) {
         return <div className="full-height flex-center">Loading...</div>;
@@ -108,11 +169,11 @@ export default function Home() {
                         <h2 className="text-lg font-bold text-primary">Daily Progress</h2>
                         <div
                             title="Your Daily Streak! Practice every day to keep the flame burning."
-                            onClick={() => alert("Keep your streak alive by practicing at least 10 moves daily!")}
+                            onClick={() => alert(`Current streak: ${stats.streak} day${stats.streak === 1 ? '' : 's'}. Practice daily to keep it alive!`)}
                             style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', background: 'rgba(245, 158, 11, 0.1)', padding: '0.25rem 0.75rem', borderRadius: '2rem', cursor: 'pointer' }}
                         >
                             <span style={{ fontSize: '1.25rem' }}>🔥</span>
-                            <span className="font-bold" style={{ color: 'var(--warning)' }}>3</span>
+                            <span className="font-bold" style={{ color: 'var(--warning)' }}>{stats.streak}</span>
                         </div>
                     </div>
 
@@ -134,8 +195,8 @@ export default function Home() {
                                     <div className="text-sm font-semibold text-secondary">Moves Due</div>
                                 </div>
                                 <div>
-                                    <div style={{ fontSize: '2rem', fontWeight: '800', lineHeight: 1, color: '#fff' }}>12</div>
-                                    <div className="text-xs text-secondary mt-1">Review now</div>
+                                    <div style={{ fontSize: '2rem', fontWeight: '800', lineHeight: 1, color: '#fff' }}>{stats.due}</div>
+                                    <div className="text-xs text-secondary mt-1">{stats.due > 0 ? 'Review now' : 'All caught up'}</div>
                                 </div>
                             </div>
                         </Link>
@@ -156,8 +217,8 @@ export default function Home() {
                                     <div className="text-sm font-semibold text-secondary">New Moves</div>
                                 </div>
                                 <div>
-                                    <div style={{ fontSize: '2rem', fontWeight: '800', lineHeight: 1, color: 'var(--text-primary)' }}>+5</div>
-                                    <div className="text-xs text-secondary mt-1">Added today</div>
+                                    <div style={{ fontSize: '2rem', fontWeight: '800', lineHeight: 1, color: 'var(--text-primary)' }}>{stats.newMoves}</div>
+                                    <div className="text-xs text-secondary mt-1">Not practiced yet</div>
                                 </div>
                             </div>
                         </Link>

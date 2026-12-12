@@ -1,15 +1,29 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Chess } from 'chess.js';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, CheckCircle, XCircle, Play, Settings, RefreshCw, X } from 'lucide-react';
+import { CheckCircle, XCircle, Play, X } from 'lucide-react';
 import ChessboardWrapper from '../components/ChessboardWrapper';
 import RepertoireHeader from '../components/RepertoireHeader';
 import { loadRepertoire, saveRepertoire } from '../utils/storage';
 
-export default function Practice() {
-    const [repertoire, setRepertoire] = useState(loadRepertoire());
+const updateNodeLearning = (node, targetId, learning) => {
+    if (node.id === targetId) {
+        return { ...node, learning };
+    }
+    if (!node.children?.length) return node;
+    let changed = false;
+    const nextChildren = node.children.map(child => {
+        const updated = updateNodeLearning(child, targetId, learning);
+        if (updated !== child) changed = true;
+        return updated;
+    });
+    return changed ? { ...node, children: nextChildren } : node;
+};
 
-    // State Machine: 'setup' | 'active' | 'feedback' | 'complete' | 'empty'
+export default function Practice() {
+    const [repertoire, setRepertoire] = useState(() => loadRepertoire());
+
+    // State Machine: 'setup' | 'active' | 'complete' | 'empty'
     const [phase, setPhase] = useState('setup');
 
     // Config
@@ -22,14 +36,18 @@ export default function Practice() {
     // Session State
     const [queue, setQueue] = useState([]);
     const [currentItem, setCurrentItem] = useState(null);
-    const [game, setGame] = useState(new Chess());
+    const [game, setGame] = useState(() => new Chess());
     const [orientation, setOrientation] = useState('white');
     const [stats, setStats] = useState({ total: 0, learned: 0, due: 0, sessionCorrect: 0, sessionWrong: 0 });
-    const [feedback, setFeedback] = useState(null); // 'correct' | 'wrong'
+    const [feedback, setFeedback] = useState(null); // 'correct' | 'alternate' | 'wrong'
+    const [lastReviewInfo, setLastReviewInfo] = useState(null);
+    const [isAnimating, setIsAnimating] = useState(false);
+    const [hintSquare, setHintSquare] = useState(null);
+    const timeoutRef = useRef(null);
 
     // --- Helpers ---
-    const getTimeUntilDue = (nextReview) => {
-        const diff = nextReview - Date.now();
+    const getTimeUntilDue = (nextReview, referenceNow) => {
+        const diff = nextReview - referenceNow;
         if (diff <= 0) return "Now";
         const hours = Math.floor(diff / (1000 * 60 * 60));
         const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
@@ -46,88 +64,73 @@ export default function Practice() {
         });
     };
 
-    const [isAnimating, setIsAnimating] = useState(false);
-    const [hintSquare, setHintSquare] = useState(null);
-
-    // --- Effect: Load Item & Animate ---
-    // --- Effect: Next Item Management ---
-    useEffect(() => {
-        if (phase === 'active' && queue.length > 0 && !currentItem) {
-            const item = queue[0];
-            setCurrentItem(item);
-        } else if (phase === 'active' && queue.length === 0 && !currentItem) {
-            setPhase('complete');
-        }
-    }, [phase, queue, currentItem]);
-
-    // --- Effect: Animation & Setup ---
-    useEffect(() => {
-        if (!currentItem) return;
-
-        // Reset state
+    const loadItem = (item) => {
+        setCurrentItem(item);
         setFeedback(null);
         setHintSquare(null);
-
-        // Orientation
-        const g = new Chess(currentItem.parentFen);
+        setLastReviewInfo(null);
+        const g = new Chess(item.parentFen);
         setOrientation(g.turn() === 'w' ? 'white' : 'black');
-
-        // Animation Logic
-        if (currentItem.history && currentItem.history.length > 0) {
+        if (item.history && item.history.length > 0) {
             setIsAnimating(true);
-            setGame(new Chess()); // Start fresh for animation
-
-            let moveIndex = 0;
-            const animateInterval = setInterval(() => {
-                if (moveIndex >= currentItem.history.length) {
-                    clearInterval(animateInterval);
-                    setIsAnimating(false);
-                    setGame(new Chess(currentItem.parentFen)); // Sync state
-                    return;
-                }
-
-                // Play next move
-                setGame(g => {
-                    const newG = new Chess(g.fen());
-                    newG.move(currentItem.history[moveIndex]);
-                    return newG;
-                });
-                moveIndex++;
-            }, 600);
-
-            return () => {
-                clearInterval(animateInterval);
-                setIsAnimating(false); // Ensure we unlock if unmounted/changed
-            };
+            setGame(new Chess());
         } else {
-            // No history, just load
             setIsAnimating(false);
-            setGame(new Chess(currentItem.parentFen));
+            setGame(g);
         }
-    }, [currentItem]);
+    };
 
-    // Update startPractice to include history in queue items
-    // We need to modify the traverse function in startPractice.
-    // Since I can't easily edit startPractice via this chunk without replacing the whole file,
-    // I will rewrite startPractice here.
+    useEffect(() => {
+        return () => clearTimeout(timeoutRef.current);
+    }, []);
+
+    // --- Effect: Move History Animation ---
+    useEffect(() => {
+        if (!currentItem || !currentItem.history?.length) return;
+
+        let moveIndex = 0;
+        const animateInterval = setInterval(() => {
+            if (moveIndex >= currentItem.history.length) {
+                clearInterval(animateInterval);
+                setIsAnimating(false);
+                setGame(new Chess(currentItem.parentFen));
+                return;
+            }
+
+            const san = currentItem.history[moveIndex];
+            setGame(g => {
+                const newG = new Chess(g.fen());
+                newG.move(san);
+                return newG;
+            });
+            moveIndex++;
+        }, 600);
+
+        return () => {
+            clearInterval(animateInterval);
+        };
+    }, [currentItem]);
 
     // --- Logic: Start Session ---
     const startPractice = () => {
+        clearTimeout(timeoutRef.current);
+        const freshRep = loadRepertoire();
+        setRepertoire(freshRep);
+
         const newQueue = [];
         let total = 0, learned = 0, due = 0;
         const now = Date.now();
 
-        const traverse = (node, fenBeforeMove, side, historyMoves = []) => {
+        const traverse = (node, fenBeforeMove, side, historyMoves = [], parentNode = null) => {
             if (fenBeforeMove) {
                 const g = new Chess(fenBeforeMove);
                 const turnToMove = g.turn();
 
                 // If current turn matches the side we are practicing, add to queue
                 if (node.san && turnToMove === side[0]) {
-                    // Filter by Tree
                     let include = true;
                     if (config.selectedTrees.length > 0) {
-                        const savedTrees = repertoire.savedVariations || [];
+                        const savedTrees = freshRep.savedVariations || [];
                         const inSelected = savedTrees.some(tree =>
                             config.selectedTrees.includes(tree.id) && tree.pathIds.includes(node.id)
                         );
@@ -144,8 +147,10 @@ export default function Practice() {
                         if (config.forceAll || nextReview <= now) {
                             newQueue.push({
                                 node,
+                                side,
                                 parentFen: fenBeforeMove,
                                 correctSan: node.san,
+                                acceptableSans: parentNode ? parentNode.children.map(c => c.san) : [node.san],
                                 nextReview,
                                 history: historyMoves
                             });
@@ -161,22 +166,19 @@ export default function Practice() {
                 g.move(node.san);
                 fenAfterMove = g.fen();
             } else if (!fenBeforeMove && node.fen) {
-                // Root case handling if startFen passed as null (shouldn't happen with current call)
                 fenAfterMove = node.fen;
             }
 
-            // Calculate history for children (append current node's move if exists)
             const nextHistory = node.san ? [...historyMoves, node.san] : historyMoves;
 
             for (const child of node.children) {
-                // Child needs the FEN *after* parent's move as its starting point
-                traverse(child, fenAfterMove, side, nextHistory);
+                traverse(child, fenAfterMove, side, nextHistory, node);
             }
         };
 
         const startFen = new Chess().fen();
-        if (config.sides.white) traverse(repertoire.white, startFen, 'white', []);
-        if (config.sides.black) traverse(repertoire.black, startFen, 'black', []);
+        if (config.sides.white && freshRep.white) traverse(freshRep.white, startFen, 'white', [], null);
+        if (config.sides.black && freshRep.black) traverse(freshRep.black, startFen, 'black', [], null);
 
         // Shuffle
         for (let i = newQueue.length - 1; i > 0; i--) {
@@ -186,13 +188,19 @@ export default function Practice() {
 
         setStats({ total, learned, due, sessionCorrect: 0, sessionWrong: 0 });
         setQueue(newQueue);
-        setPhase(newQueue.length > 0 ? 'active' : 'empty');
-    };
 
+        if (newQueue.length > 0) {
+            loadItem(newQueue[0]);
+            setPhase('active');
+        } else {
+            setCurrentItem(null);
+            setPhase('empty');
+        }
+    };
 
     // --- Logic: Handle Move ---
     const onDrop = (source, target) => {
-        if (phase !== 'active' || feedback || isAnimating) return false;
+        if (phase !== 'active' || feedback || isAnimating || !currentItem) return false;
 
         try {
             const move = game.move({ from: source, to: target, promotion: 'q' });
@@ -203,24 +211,46 @@ export default function Practice() {
                 setFeedback('correct');
                 setHintSquare(null);
 
-                // Scheduling Logic
+                // Scheduling Logic (Box 0 -> 1d, Box 1 -> 3d, ..., Box 5+ -> 90d)
+                const reviewNow = Date.now();
                 const intervals = [1, 3, 7, 14, 30, 90];
                 const currentBox = currentItem.node.learning?.box || 0;
-                const newBox = Math.min(currentBox + 1, intervals.length - 1);
-                const nextReview = Date.now() + (intervals[newBox] * 24 * 60 * 60 * 1000);
+                const intervalDays = intervals[Math.min(currentBox, intervals.length - 1)];
+                const newBox = Math.min(currentBox + 1, intervals.length);
+                const nextReview = reviewNow + (intervalDays * 24 * 60 * 60 * 1000);
+                const newLearning = { box: newBox, nextReview, lastReviewed: reviewNow };
 
-                currentItem.node.learning = {
-                    box: newBox,
-                    nextReview: nextReview,
-                    lastReviewed: Date.now()
+                const updatedRep = {
+                    ...repertoire,
+                    [currentItem.side]: updateNodeLearning(repertoire[currentItem.side], currentItem.node.id, newLearning)
                 };
+                setRepertoire(updatedRep);
+                saveRepertoire(updatedRep);
 
+                setLastReviewInfo({ nextReview, now: reviewNow });
                 setStats(s => ({ ...s, sessionCorrect: s.sessionCorrect + 1 }));
-                saveRepertoire(repertoire);
 
-                setTimeout(() => {
-                    setQueue(q => q.slice(1));
-                    setCurrentItem(null);
+                const nextQueue = queue.slice(1);
+                clearTimeout(timeoutRef.current);
+                timeoutRef.current = setTimeout(() => {
+                    setQueue(nextQueue);
+                    if (nextQueue.length > 0) {
+                        loadItem(nextQueue[0]);
+                    } else {
+                        setCurrentItem(null);
+                        setFeedback(null);
+                        setPhase('complete');
+                    }
+                }, 1200);
+
+            } else if (currentItem.acceptableSans?.includes(move.san)) {
+                // Alternate repertoire move (do not reset box or count as wrong)
+                setFeedback('alternate');
+
+                clearTimeout(timeoutRef.current);
+                timeoutRef.current = setTimeout(() => {
+                    game.undo();
+                    setGame(new Chess(game.fen()));
                     setFeedback(null);
                 }, 1200);
 
@@ -228,32 +258,33 @@ export default function Practice() {
                 // Wrong
                 setFeedback('wrong');
 
-                currentItem.node.learning = {
-                    box: 0,
-                    nextReview: Date.now(),
-                    lastReviewed: Date.now()
+                const reviewNow = Date.now();
+                const newLearning = { box: 0, nextReview: reviewNow, lastReviewed: reviewNow };
+                const updatedRep = {
+                    ...repertoire,
+                    [currentItem.side]: updateNodeLearning(repertoire[currentItem.side], currentItem.node.id, newLearning)
                 };
-
+                setRepertoire(updatedRep);
+                saveRepertoire(updatedRep);
                 setStats(s => ({ ...s, sessionWrong: s.sessionWrong + 1 }));
-                saveRepertoire(repertoire);
 
-                setTimeout(() => {
+                clearTimeout(timeoutRef.current);
+                timeoutRef.current = setTimeout(() => {
                     game.undo();
                     setGame(new Chess(game.fen()));
                     setFeedback(null);
                 }, 1500);
             }
             return true;
-        } catch (e) {
+        } catch {
             return false;
         }
     };
 
     const handleGiveHint = () => {
-        // Highlight from square AND to square
         try {
             const g = new Chess(game.fen());
-            const move = g.move(currentItem.correctSan); // This returns the move object with `from` and `to`
+            const move = g.move(currentItem.correctSan);
             if (move) {
                 setHintSquare({ from: move.from, to: move.to });
             }
@@ -265,7 +296,6 @@ export default function Practice() {
     // --- Render Helpers ---
     const getSquareStyles = () => {
         if (!hintSquare) return {};
-        // Support both single square (legacy) or object {from, to}
         if (typeof hintSquare === 'string') {
             return { [hintSquare]: { backgroundColor: 'rgba(255, 255, 0, 0.5)' } };
         }
@@ -348,7 +378,12 @@ export default function Practice() {
                         </div>
                     )}
 
-                    <button className="btn btn-primary" style={{ width: '100%', padding: '1rem', fontSize: '1.1rem' }} onClick={startPractice}>
+                    <button
+                        className="btn btn-primary"
+                        style={{ width: '100%', padding: '1rem', fontSize: '1.1rem' }}
+                        onClick={startPractice}
+                        disabled={!config.sides.white && !config.sides.black}
+                    >
                         <Play fill="currentColor" size={20} /> Start Session
                     </button>
 
@@ -393,7 +428,17 @@ export default function Practice() {
                 position: 'absolute', top: 0, left: 0, right: 0, height: '60px', zIndex: 20,
                 display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 1rem'
             }}>
-                <button onClick={() => setPhase('setup')} className="btn-ghost" style={{ padding: '0.5rem' }}><X size={24} /></button>
+                <button
+                    onClick={() => {
+                        clearTimeout(timeoutRef.current);
+                        setCurrentItem(null);
+                        setFeedback(null);
+                        setIsAnimating(false);
+                        setPhase('setup');
+                    }}
+                    className="btn-ghost"
+                    style={{ padding: '0.5rem' }}
+                ><X size={24} /></button>
                 <div className="text-lg font-bold">{activeTreeName}</div>
                 <div style={{ width: '40px' }} /> {/* Spacer */}
             </div>
@@ -413,11 +458,17 @@ export default function Practice() {
                     {feedback && (
                         <div className="animate-fadeIn" style={{
                             position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-                            backgroundColor: feedback === 'correct' ? 'rgba(34, 197, 94, 0.4)' : 'rgba(239, 68, 68, 0.4)',
+                            backgroundColor: feedback === 'correct'
+                                ? 'rgba(34, 197, 94, 0.4)'
+                                : feedback === 'alternate'
+                                    ? 'rgba(245, 158, 11, 0.35)'
+                                    : 'rgba(239, 68, 68, 0.4)',
                             borderRadius: '2px', pointerEvents: 'none',
                             display: 'flex', alignItems: 'center', justifyContent: 'center'
                         }}>
-                            {feedback === 'correct' ? <CheckCircle size={80} color="white" /> : <XCircle size={80} color="white" />}
+                            {feedback === 'wrong'
+                                ? <XCircle size={80} color="white" />
+                                : <CheckCircle size={80} color="white" />}
                         </div>
                     )}
                 </div>
@@ -433,9 +484,14 @@ export default function Practice() {
                     <div className="text-secondary text-sm font-medium mb-1">
                         {game.turn() === 'w' ? "White to move" : "Black to move"}
                     </div>
-                    {feedback === 'correct' && (
+                    {feedback === 'correct' && lastReviewInfo && (
                         <div className="text-success font-bold animate-fadeIn">
-                            Great! Next review: {getTimeUntilDue(currentItem.nextReview)}
+                            Great! Next review: {getTimeUntilDue(lastReviewInfo.nextReview, lastReviewInfo.now)}
+                        </div>
+                    )}
+                    {feedback === 'alternate' && (
+                        <div className="font-bold animate-fadeIn" style={{ color: 'var(--warning)' }}>
+                            Also in your repertoire — try the other line
                         </div>
                     )}
                     {feedback === 'wrong' && (

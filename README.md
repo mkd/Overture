@@ -16,7 +16,7 @@ A sleek, mobile-responsive React application for building and practicing your ch
 
 - **Frontend**: React (Vite)
 - **Logic**: `chess.js`
-- **Visualization**: `react-chessboard`
+- **Visualization**: `chessboardjsx`
 - **Backend/DB**: Supabase (PostgreSQL + Auth)
 - **State**: `react-router-dom` (Routing), Context API (Auth)
 - **Icons**: `lucide-react`

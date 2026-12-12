@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { useAuth } from '../components/AuthProvider';
-import { useNavigate } from 'react-router-dom';
 
 export default function AuthForm() {
     const [isLogin, setIsLogin] = useState(true);
@@ -9,7 +8,6 @@ export default function AuthForm() {
     const [error, setError] = useState(null);
     const [message, setMessage] = useState(null);
     const { signIn, signUp } = useAuth();
-    const navigate = useNavigate();
     const [loading, setLoading] = useState(false);
 
     const handleSubmit = async (e) => {

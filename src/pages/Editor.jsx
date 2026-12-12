@@ -1,72 +1,143 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Chess } from 'chess.js';
 import { v4 as uuidv4 } from 'uuid';
-import { useLocation, Link } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, RefreshCw, Save } from 'lucide-react';
+import { useLocation } from 'react-router-dom';
+import { ArrowLeft, ArrowRight, RefreshCw } from 'lucide-react';
 import ChessboardWrapper from '../components/ChessboardWrapper';
 import RepertoireHeader from '../components/RepertoireHeader';
 import AnalysisPanel from '../components/AnalysisPanel';
 import { loadRepertoire, saveRepertoire } from '../utils/storage';
 
+const resolvePath = (root, ids) => {
+    if (!root) return [];
+    const nodes = [root];
+    let current = root;
+    for (const id of ids) {
+        if (id === root.id) continue;
+        const child = current.children?.find(c => c.id === id);
+        if (!child) break;
+        nodes.push(child);
+        current = child;
+    }
+    return nodes;
+};
+
+const updateNodeInTree = (node, targetId, updater) => {
+    if (node.id === targetId) return updater(node);
+    if (!node.children?.length) return node;
+    let changed = false;
+    const nextChildren = node.children.map(child => {
+        const updated = updateNodeInTree(child, targetId, updater);
+        if (updated !== child) changed = true;
+        return updated;
+    });
+    return changed ? { ...node, children: nextChildren } : node;
+};
+
+const collectSubtreeIds = (node, acc = new Set()) => {
+    acc.add(node.id);
+    if (node.children) {
+        node.children.forEach(c => collectSubtreeIds(c, acc));
+    }
+    return acc;
+};
+
+const removeNodeFromTree = (node, targetId) => {
+    if (!node.children?.length) return { nextNode: node, deletedNode: null };
+    const directIdx = node.children.findIndex(c => c.id === targetId);
+    if (directIdx !== -1) {
+        const deletedNode = node.children[directIdx];
+        const nextChildren = node.children.filter(c => c.id !== targetId);
+        return { nextNode: { ...node, children: nextChildren }, deletedNode };
+    }
+    let deletedNode = null;
+    const nextChildren = node.children.map(child => {
+        if (deletedNode) return child;
+        const res = removeNodeFromTree(child, targetId);
+        if (res.deletedNode) {
+            deletedNode = res.deletedNode;
+            return res.nextNode;
+        }
+        return child;
+    });
+    return deletedNode ? { nextNode: { ...node, children: nextChildren }, deletedNode } : { nextNode: node, deletedNode: null };
+};
+
 export default function Editor() {
-    const [repertoire, setRepertoire] = useState(loadRepertoire());
+    const [repertoire, setRepertoire] = useState(() => loadRepertoire());
     const [side, setSide] = useState('white');
     const [boardOrientation, setBoardOrientation] = useState('white');
     const location = useLocation();
 
-    // Core Tree State
-    const [currentNode, setCurrentNode] = useState(repertoire['white']);
-    const [history, setHistory] = useState([]);
+    // Core Tree State (path of IDs from root)
+    const [pathIds, setPathIds] = useState(() => [repertoire['white']?.id || 'root']);
     const [activeTreeId, setActiveTreeId] = useState(null);
-    const [future, setFuture] = useState([]);
+    const [futureIds, setFutureIds] = useState([]);
+
+    const resolvedPath = useMemo(
+        () => resolvePath(repertoire[side], pathIds),
+        [repertoire, side, pathIds]
+    );
+    const history = resolvedPath.slice(0, -1);
+    const currentNode = resolvedPath[resolvedPath.length - 1] || repertoire[side];
 
     // Derived Visual State: FEN string
-    const currentFen = currentNode.fen || new Chess().fen();
+    const currentFen = currentNode?.fen || new Chess().fen();
 
-    // Load initial tree if provided
-    useEffect(() => {
-        if (location.state?.loadTreeId) {
-            loadTree(location.state.loadTreeId);
-        }
-    }, [location.state]);
-
-    const loadTree = (treeId) => {
+    const loadTree = useCallback((treeId) => {
         const savedRep = loadRepertoire();
         const snapshot = savedRep.savedVariations?.find(t => t.id === treeId);
 
         if (snapshot) {
-            // Restore state
+            const root = savedRep[snapshot.rootColor];
+            const validNodes = resolvePath(root, snapshot.pathIds);
+
             setSide(snapshot.rootColor);
             setBoardOrientation(snapshot.rootColor);
-
-            const root = savedRep[snapshot.rootColor];
-            let current = root;
-            const newHistory = [];
-
-            // Traverse path
-            for (const id of snapshot.pathIds) {
-                if (id === root.id) continue;
-                const child = current.children.find(c => c.id === id);
-                if (child) {
-                    newHistory.push(current);
-                    current = child;
-                } else {
-                    break;
-                }
-            }
-
-            setHistory(newHistory);
-            setFuture([]);
-            setCurrentNode(current);
+            setPathIds(validNodes.map(n => n.id));
+            setFutureIds([]);
             setActiveTreeId(snapshot.id);
             setRepertoire(savedRep);
         }
-    };
+    }, []);
+
+    // Load initial tree if provided
+    useEffect(() => {
+        const treeId = location.state?.loadTreeId;
+        if (!treeId) return;
+        let cancelled = false;
+        Promise.resolve().then(() => {
+            if (!cancelled) loadTree(treeId);
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [location.state, loadTree]);
 
     // Persist
     useEffect(() => {
         saveRepertoire(repertoire);
     }, [repertoire]);
+
+    const appendToActiveTree = (savedVariations, targetTreeId, parentId, nodeId) => {
+        if (!targetTreeId || !savedVariations) return savedVariations;
+        const treeIndex = savedVariations.findIndex(t => t.id === targetTreeId);
+        if (treeIndex === -1) return savedVariations;
+
+        const tree = savedVariations[treeIndex];
+        const lastId = tree.pathIds[tree.pathIds.length - 1];
+        if (lastId !== parentId || tree.pathIds.includes(nodeId)) {
+            return savedVariations;
+        }
+
+        const nextVariations = [...savedVariations];
+        nextVariations[treeIndex] = {
+            ...tree,
+            pathIds: [...tree.pathIds, nodeId],
+            date: new Date().toISOString()
+        };
+        return nextVariations;
+    };
 
     const makeMove = useCallback((moveInput) => {
         try {
@@ -74,7 +145,7 @@ export default function Editor() {
             let move = null;
             try {
                 move = game.move(moveInput);
-            } catch (e) {
+            } catch {
                 return false;
             }
 
@@ -83,10 +154,14 @@ export default function Editor() {
                 const existingChild = currentNode.children.find(c => c.san === move.san);
 
                 if (existingChild) {
-                    setHistory(h => [...h, currentNode]);
-                    setCurrentNode(existingChild);
-                    setFuture([]);
-                    if (activeTreeId) updateActiveTree(existingChild.id);
+                    setPathIds(prev => [...prev, existingChild.id]);
+                    setFutureIds([]);
+                    if (activeTreeId) {
+                        setRepertoire(prev => ({
+                            ...prev,
+                            savedVariations: appendToActiveTree(prev.savedVariations, activeTreeId, currentNode.id, existingChild.id)
+                        }));
+                    }
                 } else {
                     const newChild = {
                         id: uuidv4(),
@@ -96,20 +171,27 @@ export default function Editor() {
                         comments: '',
                         learning: { box: 0, nextReview: Date.now() }
                     };
-                    currentNode.children.push(newChild);
-                    setRepertoire(prev => ({ ...prev }));
-                    setHistory(h => [...h, currentNode]);
-                    setCurrentNode(newChild);
-                    setFuture([]);
-                    if (activeTreeId) extendActiveTree(newChild.id);
+                    setRepertoire(prev => {
+                        const nextRoot = updateNodeInTree(prev[side], currentNode.id, node => ({
+                            ...node,
+                            children: [...node.children, newChild]
+                        }));
+                        return {
+                            ...prev,
+                            [side]: nextRoot,
+                            savedVariations: appendToActiveTree(prev.savedVariations, activeTreeId, currentNode.id, newChild.id)
+                        };
+                    });
+                    setPathIds(prev => [...prev, newChild.id]);
+                    setFutureIds([]);
                 }
                 return true;
             }
-        } catch (e) {
+        } catch {
             return false;
         }
         return false;
-    }, [currentFen, currentNode, repertoire]);
+    }, [currentFen, currentNode, side, activeTreeId]);
 
     // Helper to format PGN
     const formatPGN = (historyMoves) => {
@@ -137,34 +219,44 @@ export default function Editor() {
         const root = repertoire[side];
         const path = findPathToNode(root, leafId);
         if (path) {
-            setHistory(path.slice(0, -1));
-            setCurrentNode(path[path.length - 1]);
-            setFuture([]);
+            setPathIds(path.map(n => n.id));
+            setFutureIds([]);
         }
     };
 
     const handleDeleteNode = (targetId) => {
-        // Recursive delete
-        const deleteFromNode = (node) => {
-            const idx = node.children.findIndex(c => c.id === targetId);
-            if (idx !== -1) {
-                node.children.splice(idx, 1);
-                return true;
-            }
-            for (const child of node.children) {
-                if (deleteFromNode(child)) return true;
-            }
-            return false;
-        };
-
         const root = repertoire[side];
-        if (deleteFromNode(root)) {
-            setRepertoire({ ...repertoire });
-            if (history.some(n => n.id === targetId) || currentNode.id === targetId) {
-                setHistory([]);
-                setCurrentNode(root);
-                setFuture([]);
+        const { nextNode, deletedNode } = removeNodeFromTree(root, targetId);
+        if (!deletedNode) return;
+
+        const deletedIds = collectSubtreeIds(deletedNode);
+        const updatedVariations = (repertoire.savedVariations || []).reduce((acc, tree) => {
+            const cutIndex = tree.pathIds.findIndex(id => deletedIds.has(id));
+            if (cutIndex === -1) {
+                acc.push(tree);
+            } else {
+                const truncatedPath = tree.pathIds.slice(0, cutIndex);
+                if (truncatedPath.length > 1) {
+                    acc.push({
+                        ...tree,
+                        pathIds: truncatedPath,
+                        date: new Date().toISOString()
+                    });
+                }
             }
+            return acc;
+        }, []);
+
+        setRepertoire(prev => ({
+            ...prev,
+            [side]: nextNode,
+            savedVariations: updatedVariations
+        }));
+
+        const deletedIdx = pathIds.findIndex(id => deletedIds.has(id));
+        if (deletedIdx !== -1) {
+            setPathIds(pathIds.slice(0, Math.max(1, deletedIdx)));
+            setFutureIds([]);
         }
     };
 
@@ -202,19 +294,17 @@ export default function Editor() {
     }
 
     const handleBack = () => {
-        if (history.length === 0) return;
-        const prev = history[history.length - 1];
-        setHistory(h => h.slice(0, -1));
-        setFuture(f => [currentNode, ...f]);
-        setCurrentNode(prev);
+        if (pathIds.length <= 1) return;
+        const currentId = pathIds[pathIds.length - 1];
+        setPathIds(prev => prev.slice(0, -1));
+        setFutureIds(prev => [currentId, ...prev]);
     };
 
     const handleForward = () => {
-        if (future.length === 0) return;
-        const next = future[0];
-        setFuture(f => f.slice(1));
-        setHistory(h => [...h, currentNode]);
-        setCurrentNode(next);
+        if (futureIds.length === 0) return;
+        const nextId = futureIds[0];
+        setFutureIds(prev => prev.slice(1));
+        setPathIds(prev => [...prev, nextId]);
     };
 
     // Breadcrumbs Calculation
@@ -226,25 +316,26 @@ export default function Editor() {
         const newSide = side === 'white' ? 'black' : 'white';
         setSide(newSide);
         setBoardOrientation(newSide);
-        setCurrentNode(repertoire[newSide]);
-        setHistory([]);
-        setFuture([]);
+        setPathIds([repertoire[newSide]?.id || 'root']);
+        setFutureIds([]);
+        setActiveTreeId(null);
     };
 
     const handleSaveAnnotation = (text) => {
-        currentNode.comments = text;
-        setRepertoire({ ...repertoire });
+        setRepertoire(prev => ({
+            ...prev,
+            [side]: updateNodeInTree(prev[side], currentNode.id, node => ({
+                ...node,
+                comments: text
+            }))
+        }));
     };
 
     const handleGapClick = () => {
-        // Find next gap (first leaf node in current subtree)
-        // BFS to find closest leaf
         const queue = [currentNode];
         while (queue.length > 0) {
             const node = queue.shift();
             if (node.children.length === 0 && node !== currentNode) {
-                // Determine path to this node to set history/future... complex without parent pointers
-                // For now, simple alert as placeholder
                 alert("Gap navigation: Jump to " + node.san);
                 return;
             }
@@ -262,7 +353,6 @@ export default function Editor() {
         const lines = [];
         const traverse = (node, pathSan) => {
             if (node.children.length === 0 && pathSan.length > 0) {
-                // It's a line
                 lines.push({
                     id: node.id,
                     name: formatPGN(pathSan),
@@ -311,7 +401,7 @@ export default function Editor() {
                     <button className="btn btn-secondary" onClick={() => setBoardOrientation(o => o === 'white' ? 'black' : 'white')} title="Flip Board">
                         <RefreshCw size={20} />
                     </button>
-                    <button className="btn btn-secondary" onClick={handleForward} disabled={future.length === 0} title="Forward">
+                    <button className="btn btn-secondary" onClick={handleForward} disabled={futureIds.length === 0} title="Forward">
                         <ArrowRight size={20} />
                     </button>
                 </div>
@@ -319,11 +409,10 @@ export default function Editor() {
 
             <AnalysisPanel
                 fen={currentFen}
-                moves={currentNode.children} // Pass children to show user moves
                 currentNode={currentNode}
-                activeVariationName={null} // We now rely on stats.opening.name
+                activeVariationName={null}
                 currentLine={(() => {
-                    const moves = [...history.slice(1), currentNode].filter(n => n.san);
+                    const moves = [...history.slice(1), currentNode].filter(n => n?.san);
                     return moves.reduce((acc, move, i) => {
                         const moveNum = Math.floor(i / 2) + 1;
                         if (i % 2 === 0) {
@@ -334,9 +423,8 @@ export default function Editor() {
                     }, '');
                 })()}
                 onMoveClick={(child) => {
-                    setHistory(h => [...h, currentNode]);
-                    setCurrentNode(child);
-                    setFuture([]);
+                    setPathIds(prev => [...prev, child.id]);
+                    setFutureIds([]);
                 }}
                 onMoveSelect={handleMoveSelect}
                 onGapClick={handleGapClick}
@@ -344,6 +432,7 @@ export default function Editor() {
                 savedVariations={getRepertoireLines()}
                 onLoadTree={handleLoadLine}
                 onDeleteMove={handleDeleteNode}
+                onDeleteLine={handleDeleteLine}
             />
         </div>
     );

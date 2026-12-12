@@ -1,13 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { ExternalLink, Database, MessageSquare } from 'lucide-react';
 import { fetchMasters, openLichessAnalysis } from '../utils/lichess';
 
 export default function AnalysisPanel({
     fen,
-    moves,
     currentNode,
     onMoveClick,
-    currentPath = [],
     onGapClick,
     onSaveAnnotation,
     onMoveSelect,
@@ -15,32 +12,34 @@ export default function AnalysisPanel({
     currentLine,
     savedVariations = [],
     onLoadTree,
-    onDeleteMove
+    onDeleteMove,
+    onDeleteLine
 }) {
     const [activeTab, setActiveTab] = useState('masters'); // masters, eval, saved
-    const [stats, setStats] = useState(null);
-    const [loadingStats, setLoadingStats] = useState(false);
-    const [isEditingAnnotation, setIsEditingAnnotation] = useState(false);
-    const [annotationText, setAnnotationText] = useState(currentNode.comments || '');
+    const [statsResult, setStatsResult] = useState(null);
+    const [editingNodeId, setEditingNodeId] = useState(null);
+    const [annotationText, setAnnotationText] = useState('');
+
+    const isEditingAnnotation = editingNodeId === currentNode.id;
+    const loadingStats = activeTab === 'masters' && statsResult?.fen !== fen;
+    const stats = statsResult?.fen === fen ? statsResult.data : null;
 
     useEffect(() => {
-        setAnnotationText(currentNode.comments || '');
-        setIsEditingAnnotation(false);
-    }, [currentNode]);
-
-    useEffect(() => {
-        if (activeTab === 'masters') {
-            setLoadingStats(true);
-            fetchMasters(fen).then(data => {
-                setStats(data);
-                setLoadingStats(false);
-            });
-        }
+        if (activeTab !== 'masters') return;
+        let cancelled = false;
+        fetchMasters(fen).then(data => {
+            if (!cancelled) {
+                setStatsResult({ fen, data });
+            }
+        });
+        return () => {
+            cancelled = true;
+        };
     }, [fen, activeTab]);
 
     const handleSaveAnnotation = () => {
         onSaveAnnotation(annotationText);
-        setIsEditingAnnotation(false);
+        setEditingNodeId(null);
     };
 
     const isGap = currentNode.children.length === 0;
@@ -115,13 +114,16 @@ export default function AnalysisPanel({
                             placeholder="Add your thoughts..."
                         />
                         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
-                            <button className="btn btn-secondary btn-sm" onClick={() => setIsEditingAnnotation(false)}>Cancel</button>
+                            <button className="btn btn-secondary btn-sm" onClick={() => setEditingNodeId(null)}>Cancel</button>
                             <button className="btn btn-primary btn-sm" onClick={handleSaveAnnotation}>Save</button>
                         </div>
                     </div>
                 ) : (
                     <div
-                        onClick={() => setIsEditingAnnotation(true)}
+                        onClick={() => {
+                            setAnnotationText(currentNode.comments || '');
+                            setEditingNodeId(currentNode.id);
+                        }}
                         style={{ padding: '0.5rem', minHeight: '3rem', cursor: 'text', border: '1px dashed var(--border-color)', borderRadius: 'var(--radius-md)' }}
                     >
                         {currentNode.comments ? (
@@ -282,7 +284,7 @@ export default function AnalysisPanel({
                                     style={{ padding: '0.5rem' }}
                                     onClick={() => {
                                         if (confirm(`Delete line?`)) { // Optional confirm, or fast delete
-                                            onDeleteMove(tree.id);
+                                            (onDeleteLine || onDeleteMove)(tree.id);
                                         }
                                     }}
                                     title="Delete Line"
