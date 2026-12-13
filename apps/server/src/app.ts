@@ -258,42 +258,70 @@ export function createApp(ctx: ServerContext): Hono {
     c.json({ error: 'API endpoint not found.', code: 'NOT_FOUND' }, 404)
   );
 
-  const renderLegalHtml = (kind: 'privacy' | 'terms') => `<!doctype html>
+  const renderLegalHtml = (kind: 'privacy' | 'terms' | 'support') => {
+    const title =
+      kind === 'privacy'
+        ? 'Privacy Policy'
+        : kind === 'terms'
+          ? 'Terms of Service'
+          : 'Support';
+    const heading =
+      kind === 'privacy'
+        ? 'Overture Privacy Policy'
+        : kind === 'terms'
+          ? 'Overture Terms of Service'
+          : 'Overture Support';
+    const body =
+      kind === 'privacy'
+        ? `<p>Overture collects only the account information needed to sync your chess opening repertoires, spaced repetition review history, display name, profile preferences, and optional profile photo across your devices.</p>
+           <p>If you sign in with Apple or Google, we receive your verified subject ID, email address, and optional name/avatar solely to create and authenticate your Overture account. None of your data is used for third-party advertising or cross-app tracking.</p>
+           <p>Payment processing for Overture Pro and analysis credit packs is handled by Apple App Store (StoreKit) or Stripe. Overture does not store raw payment card numbers.</p>
+           <p>You can permanently delete your account and all stored repertoires, review logs, tokens, and profile data at any time from Settings &rarr; Security &rarr; Delete Account. Contact: <a href="mailto:claudio@cmc-growth.com">claudio@cmc-growth.com</a>.</p>`
+        : kind === 'terms'
+          ? `<p>Overture is an editorial chess opening study and practice application operated by CMC Growth Partners Oy.</p>
+             <p>Auto-renewable Overture Pro subscriptions (Monthly or Yearly) and one-time Analysis Credit packs may be purchased via the Apple App Store or Stripe. For Apple App Store subscriptions, payment is charged to your Apple Account at confirmation of purchase and renews automatically unless canceled at least 24 hours before the end of the current period. Manage or cancel anytime in App Store Account Settings.</p>
+             <p>Engine analysis is powered by <a href="https://github.com/mkd/hyperion">Hyperion</a>, developed by Claudio M. Camacho. Support &amp; inquiries: <a href="mailto:claudio@cmc-growth.com">claudio@cmc-growth.com</a>.</p>`
+          : `<p>Need help with Overture on iPhone, iPad, or Web? Reach us directly at <a href="mailto:claudio@cmc-growth.com">claudio@cmc-growth.com</a>.</p>
+             <ul>
+               <li><strong>Repertoire Sync:</strong> Your White and Black opening trees sync automatically across iOS and <a href="https://cmc-growth.com/overture/">Web</a> when signed in.</li>
+               <li><strong>Subscriptions &amp; Restore Purchases:</strong> Open Settings (your avatar) &rarr; Subscription to upgrade, buy Analysis Credits, or restore App Store purchases.</li>
+               <li><strong>Manage Subscription:</strong> Apple App Store subscriptions can be managed or canceled anytime in iOS Settings &rarr; Apple Account &rarr; Subscriptions.</li>
+               <li><strong>Account Deletion:</strong> Open Settings &rarr; Security &rarr; Delete Account to permanently erase your account and data.</li>
+             </ul>`;
+
+    return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${kind === 'privacy' ? 'Privacy Policy' : 'Terms of Service'} — Overture</title>
+  <title>${title} — Overture</title>
   <style>
     body { margin: 0; background: #0B0C0E; color: #F4F3EF; font-family: -apple-system, BlinkMacSystemFont, Inter, sans-serif; padding: 40px 20px; line-height: 1.65; }
     main { max-width: 680px; margin: 0 auto; background: #14161A; border: 1px solid rgba(255,255,255,0.08); border-radius: 16px; padding: 32px; }
     h1 { font-family: Georgia, serif; font-weight: 400; margin: 0 0 8px; }
     a { color: #C9A96E; }
+    ul { padding-left: 20px; }
+    li { margin-bottom: 10px; }
     .muted { color: #9B9CA4; font-size: 13px; margin-bottom: 24px; }
   </style>
 </head>
 <body>
   <main>
-    <h1>${kind === 'privacy' ? 'Overture Privacy Policy' : 'Overture Terms of Service'}</h1>
-    <div class="muted">CMC Growth Partners · Last updated December 13, 2026</div>
-    ${
-      kind === 'privacy'
-        ? `<p>Overture collects only the account information needed to sync your chess opening repertoires, spaced repetition review history, profile preferences, and optional profile photo across your devices.</p>
-           <p>If you sign in with Google or Apple, we receive your verified subject ID, email address, and optional name/avatar solely to create and authenticate your Overture account.</p>
-           <p>Payment processing for Overture Pro and analysis credit packs is handled by Stripe or Apple StoreKit. Overture does not store raw payment card numbers.</p>
-           <p>You can permanently delete your account and all stored repertoires, review logs, tokens, and profile data at any time from Studio Settings &rarr; Delete Account. Contact: <a href="mailto:claudiomkd@gmail.com">claudiomkd@gmail.com</a>.</p>`
-        : `<p>Overture is an editorial chess opening study and spaced repetition application operated by CMC Growth Partners. Subscriptions and credit packs are billed transparently via Stripe or Apple App Store and may be canceled anytime.</p>
-           <p>Engine analysis is powered by <a href="https://github.com/mkd/hyperion">Hyperion</a>, developed by Claudio M. Camacho. Contact: <a href="mailto:claudiomkd@gmail.com">claudiomkd@gmail.com</a>.</p>`
-    }
+    <h1>${heading}</h1>
+    <div class="muted">CMC Growth Partners Oy · Last updated December 13, 2026</div>
+    ${body}
     <p><a href="/overture/">&larr; Back to Overture</a></p>
   </main>
 </body>
 </html>`;
+  };
 
   app.get('/privacy', c => c.html(renderLegalHtml('privacy')));
   app.get('/overture/privacy', c => c.html(renderLegalHtml('privacy')));
   app.get('/terms', c => c.html(renderLegalHtml('terms')));
   app.get('/overture/terms', c => c.html(renderLegalHtml('terms')));
+  app.get('/support', c => c.html(renderLegalHtml('support')));
+  app.get('/overture/support', c => c.html(renderLegalHtml('support')));
 
   const webDistDir = resolve(import.meta.dir, '../../web/dist');
   const indexHtmlPath = join(webDistDir, 'index.html');

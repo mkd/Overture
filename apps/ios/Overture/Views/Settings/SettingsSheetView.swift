@@ -71,7 +71,11 @@ public struct SettingsSheetView: View {
             }
             .task(id: tab == .subscription) {
                 if tab == .subscription {
-                    await loadBillingStatus()
+                    async let statusTask: () = loadBillingStatus()
+                    if appState.storeKit.products.isEmpty {
+                        await appState.storeKit.loadProducts()
+                    }
+                    await statusTask
                 }
             }
             .onChange(of: selectedPhotoItem) { _, item in
@@ -551,6 +555,25 @@ public struct SettingsSheetView: View {
                 .disabled(appState.storeKit.restoring)
             }
 
+            if ent?.isLifetime != true {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Payment is charged to your Apple Account at confirmation of purchase. Subscriptions automatically renew unless canceled at least 24 hours before the end of the current period. Manage or cancel anytime in App Store Account Settings.")
+                        .font(.caption2)
+                        .foregroundStyle(palette.textSecondary)
+                        .lineSpacing(3)
+
+                    HStack(spacing: 16) {
+                        Link("Terms of Use", destination: URL(string: "https://cmc-growth.com/overture/terms")!)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(palette.accent)
+                        Link("Privacy Policy", destination: URL(string: "https://cmc-growth.com/overture/privacy")!)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(palette.accent)
+                    }
+                }
+                .padding(.top, 4)
+            }
+
             if let err = appState.storeKit.lastError {
                 Text(err)
                     .font(.caption)
@@ -600,12 +623,17 @@ public struct SettingsSheetView: View {
             } ?? fallbackTitle
 
         return Button {
-            guard let product else {
-                appState.showToast("StoreKit products are unavailable right now.", tone: .brass)
-                return
-            }
             Task {
-                let res = await appState.storeKit.purchase(product)
+                var target = product
+                if target == nil {
+                    await appState.storeKit.loadProducts()
+                    target = appState.storeKit.products.first { $0.id == productID }
+                }
+                guard let resolved = target else {
+                    appState.showToast("StoreKit products are unavailable right now.", tone: .brass)
+                    return
+                }
+                let res = await appState.storeKit.purchase(resolved)
                 if res.entitlement != nil || res.creditsGranted > 0 {
                     await appState.refreshAccountOnly()
                     await loadBillingStatus()
