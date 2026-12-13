@@ -1,0 +1,13 @@
+	# Overture Chess Opening Studio — strictly scoped under /overture
+	@overtureRoot path /overture /Overture
+	redir @overtureRoot /overture/ 308
+	@overtureUpper path_regexp ^/Overture/
+	handle @overtureUpper {
+		route {
+			uri strip_prefix /Overture
+			redir * /overture{uri} 308
+		}
+	}
+	handle_path /overture/* {
+		reverse_proxy overture-server:3420
+	}

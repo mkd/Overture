@@ -1,0 +1,63 @@
+name: overture
+
+services:
+  overture-db:
+    image: postgres:16-alpine
+    container_name: overture-db
+    restart: unless-stopped
+    shm_size: 128m
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=50"]
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-overture}"
+      POSTGRES_USER: "${POSTGRES_USER:-overture}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+    volumes:
+      - /opt/overture/pgdata:/var/lib/postgresql/data
+    networks:
+      - overture_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-overture} -d $${POSTGRES_DB:-overture}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  overture-server:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        GIT_SHA: "${GIT_SHA:-unknown}"
+    container_name: overture-server
+    restart: unless-stopped
+    depends_on:
+      overture-db:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: "production"
+      PORT: "3420"
+      POSTGRES_HOST: "overture-db"
+      POSTGRES_PORT: "5432"
+      HYPERION_BIN: "/opt/hyperion/hyperion"
+      HYPERION_MAX_WORKERS: "2"
+      HYPERION_THREADS: "1"
+      HYPERION_HASH_MB: "128"
+    mem_limit: 1024m
+    networks:
+      - overture_internal
+      - caddy_net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3420/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+networks:
+  overture_internal:
+    driver: bridge
+  caddy_net:
+    external: true
+    name: claudiocamacho_default
