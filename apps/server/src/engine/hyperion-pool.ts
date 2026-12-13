@@ -29,8 +29,21 @@ interface AnalyzeJob {
   depth: number;
   multipv: number;
   movetimeMs: number;
+  onProgress?: (partial: EngineAnalysisResult) => void;
+  signal?: AbortSignal;
   resolve: (result: EngineAnalysisResult) => void;
   reject: (err: unknown) => void;
+}
+
+function defaultMovetimeMsForDepth(depth: number): number {
+  if (depth <= 16) return 4500;
+  if (depth <= 20) return 5500;
+  if (depth <= 22) return 8500;
+  if (depth <= 26) return 13000;
+  if (depth <= 30) return 18000;
+  if (depth <= 35) return 26000;
+  if (depth <= 40) return 36000;
+  return 52000;
 }
 
 class UciWorker {
@@ -205,9 +218,14 @@ class UciWorker {
     multipv: number;
     movetimeMs: number;
     timeoutMs: number;
+    onProgress?: (partial: EngineAnalysisResult) => void;
+    signal?: AbortSignal;
   }): Promise<EngineAnalysisResult> {
     if (this.closed) {
       throw new Error(`Hyperion worker #${this.id} is closed.`);
+    }
+    if (job.signal?.aborted) {
+      throw new HttpError(499, 'Analysis aborted.', 'ANALYSIS_ABORTED');
     }
 
     this.lines.length = 0;
@@ -221,6 +239,10 @@ class UciWorker {
     this.send('isready');
     await this.readUntil('readyok', 5000);
 
+    if (job.signal?.aborted) {
+      throw new HttpError(499, 'Analysis aborted.', 'ANALYSIS_ABORTED');
+    }
+
     const fullFen = toFullFen(job.canonicalFen);
     this.send(`position fen ${fullFen}`);
     this.send(`go depth ${job.depth} movetime ${job.movetimeMs}`);
@@ -228,24 +250,41 @@ class UciWorker {
     const infoLines: string[] = [];
     const deadline = Date.now() + job.timeoutMs;
     let stopSent = false;
+    let aborted = false;
+    let lastReportedDepth = 0;
+    let lastReportAt = 0;
 
-    while (true) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
-        if (!stopSent) {
-          stopSent = true;
-          try {
-            this.send('stop');
-          } catch {
-            // ignore
-          }
-          // Wait up to 2s for bestmove after sending stop
+    const triggerStop = () => {
+      if (stopSent) return;
+      stopSent = true;
+      try {
+        this.send('stop');
+      } catch {
+        // ignore
+      }
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      triggerStop();
+    };
+
+    job.signal?.addEventListener('abort', onAbort, { once: true });
+
+    try {
+      while (true) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0 || aborted) {
+          triggerStop();
           const graceDeadline = Date.now() + 2000;
           while (Date.now() < graceDeadline) {
             const line = await this.nextLine(Math.max(100, graceDeadline - Date.now()));
             if (line === null) break;
             if (line.startsWith('info ')) infoLines.push(line);
             if (line.startsWith('bestmove ')) {
+              if (aborted) {
+                throw new HttpError(499, 'Analysis aborted.', 'ANALYSIS_ABORTED');
+              }
               return collectBestLines({
                 infoLines,
                 bestmoveLine: line,
@@ -256,26 +295,61 @@ class UciWorker {
               });
             }
           }
+          if (aborted) {
+            throw new HttpError(499, 'Analysis aborted.', 'ANALYSIS_ABORTED');
+          }
+          throw new Error(`Hyperion worker #${this.id} analysis timed out.`);
         }
-        throw new Error(`Hyperion worker #${this.id} analysis timed out.`);
-      }
 
-      const line = await this.nextLine(remaining);
-      if (line === null) {
-        throw new Error(`Hyperion worker #${this.id} exited mid-search.`);
+        const line = await this.nextLine(remaining);
+        if (line === null) {
+          throw new Error(`Hyperion worker #${this.id} exited mid-search.`);
+        }
+        if (line.startsWith('info ')) {
+          infoLines.push(line);
+          if (job.onProgress && !line.includes('bound') && !line.includes(' string ')) {
+            const depthMatch = line.match(/\bdepth\s+(\d+)/);
+            const pvMatch = line.match(/\bmultipv\s+(\d+)/);
+            const d = depthMatch?.[1] ? Number.parseInt(depthMatch[1], 10) : 0;
+            const pvIdx = pvMatch?.[1] ? Number.parseInt(pvMatch[1], 10) : 1;
+            const now = Date.now();
+            const isCompleteDepth = pvIdx >= job.multipv;
+            if (
+              d > lastReportedDepth &&
+              (isCompleteDepth || now - lastReportAt >= 320) &&
+              now - lastReportAt >= 180
+            ) {
+              const partial = collectBestLines({
+                infoLines,
+                bestmoveLine: '',
+                canonicalFen: job.canonicalFen,
+                engineVersion: this.engineVersion,
+                requestedDepth: job.depth,
+                requestedMultiPv: job.multipv,
+              });
+              if (partial.lines.length > 0 && partial.depth > lastReportedDepth) {
+                lastReportedDepth = partial.depth;
+                lastReportAt = now;
+                job.onProgress(partial);
+              }
+            }
+          }
+        } else if (line.startsWith('bestmove ')) {
+          if (aborted) {
+            throw new HttpError(499, 'Analysis aborted.', 'ANALYSIS_ABORTED');
+          }
+          return collectBestLines({
+            infoLines,
+            bestmoveLine: line,
+            canonicalFen: job.canonicalFen,
+            engineVersion: this.engineVersion,
+            requestedDepth: job.depth,
+            requestedMultiPv: job.multipv,
+          });
+        }
       }
-      if (line.startsWith('info ')) {
-        infoLines.push(line);
-      } else if (line.startsWith('bestmove ')) {
-        return collectBestLines({
-          infoLines,
-          bestmoveLine: line,
-          canonicalFen: job.canonicalFen,
-          engineVersion: this.engineVersion,
-          requestedDepth: job.depth,
-          requestedMultiPv: job.multipv,
-        });
-      }
+    } finally {
+      job.signal?.removeEventListener('abort', onAbort);
     }
   }
 
@@ -388,6 +462,8 @@ export class HyperionPool implements HyperionEngine {
     depth: number;
     multipv: number;
     movetimeMs?: number;
+    onProgress?: (partial: EngineAnalysisResult) => void;
+    signal?: AbortSignal;
   }): Promise<EngineAnalysisResult> {
     if (this.shuttingDown) {
       return Promise.reject(new EngineBusyError('Hyperion pool is shutting down.'));
@@ -397,20 +473,26 @@ export class HyperionPool implements HyperionEngine {
         new HttpError(503, 'Hyperion engine binary is not available on this server.', 'ENGINE_UNAVAILABLE')
       );
     }
+    if (params.signal?.aborted) {
+      return Promise.reject(new HttpError(499, 'Analysis aborted.', 'ANALYSIS_ABORTED'));
+    }
 
     const canonicalFen = toCanonicalFen(params.canonicalFen);
-    const depth = Math.max(1, Math.min(26, Math.round(params.depth)));
+    const depth = Math.max(1, Math.min(48, Math.round(params.depth)));
     const multipv = Math.max(1, Math.min(5, Math.round(params.multipv)));
-    const defaultMovetime = depth <= 16 ? 4500 : Math.max(4500, this.config.timeoutMs - 3000);
+    const defaultMovetime = defaultMovetimeMsForDepth(depth);
     const movetimeMs = Math.max(
       200,
-      Math.min(this.config.timeoutMs - 1500, params.movetimeMs ?? defaultMovetime)
+      Math.min(this.config.timeoutMs - 2000, params.movetimeMs ?? defaultMovetime)
     );
 
+    const canDedupe = !params.onProgress && !params.signal;
     const dedupeKey = `${canonicalFen}|${depth}|${multipv}`;
-    const existing = this.inflight.get(dedupeKey);
-    if (existing) {
-      return existing;
+    if (canDedupe) {
+      const existing = this.inflight.get(dedupeKey);
+      if (existing) {
+        return existing;
+      }
     }
 
     if (this.queue.length >= this.config.maxQueue) {
@@ -418,20 +500,39 @@ export class HyperionPool implements HyperionEngine {
     }
 
     const promise = new Promise<EngineAnalysisResult>((resolve, reject) => {
-      this.queue.push({
+      const job: AnalyzeJob = {
         canonicalFen,
         depth,
         multipv,
         movetimeMs,
+        onProgress: params.onProgress,
+        signal: params.signal,
         resolve,
         reject,
-      });
+      };
+
+      if (params.signal) {
+        const onQueuedAbort = () => {
+          const idx = this.queue.indexOf(job);
+          if (idx >= 0) {
+            this.queue.splice(idx, 1);
+            reject(new HttpError(499, 'Analysis aborted.', 'ANALYSIS_ABORTED'));
+          }
+        };
+        params.signal.addEventListener('abort', onQueuedAbort, { once: true });
+      }
+
+      this.queue.push(job);
       this.schedule();
     }).finally(() => {
-      this.inflight.delete(dedupeKey);
+      if (canDedupe) {
+        this.inflight.delete(dedupeKey);
+      }
     });
 
-    this.inflight.set(dedupeKey, promise);
+    if (canDedupe) {
+      this.inflight.set(dedupeKey, promise);
+    }
     return promise;
   }
 
@@ -498,6 +599,8 @@ export class HyperionPool implements HyperionEngine {
         multipv: job.multipv,
         movetimeMs: job.movetimeMs,
         timeoutMs: this.config.timeoutMs,
+        onProgress: job.onProgress,
+        signal: job.signal,
       });
       this.available = true;
       this.version = worker.engineVersion;

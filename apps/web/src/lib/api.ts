@@ -11,6 +11,7 @@ import type {
   HealthResponse,
   HyperionAnalysisResponse,
   LichessExplorerResponse,
+  PieceStyle,
   PublicUser,
   RepertoireDetailResponse,
   RepertoireSummary,
@@ -268,6 +269,7 @@ export const api = {
     preferredSessionMinutes?: SessionDurationMinutes;
     themePref?: ThemePref;
     boardPreset?: BoardPreset;
+    pieceStyle?: PieceStyle;
   }): Promise<{ user: PublicUser; entitlement: AccountResponse['entitlement'] }> {
     return requestJson('/account', { method: 'PATCH', body: params });
   },
@@ -427,11 +429,131 @@ export const api = {
 
   async analyzeHyperion(params: {
     fen: string;
-    mode: 'quick' | 'deep';
+    mode?: 'quick' | 'deep' | 'ultra';
     depth?: number;
     multipv?: number;
   }): Promise<HyperionAnalysisResponse> {
     return requestJson('/analysis/hyperion', { method: 'POST', body: params });
+  },
+
+  async streamHyperionAnalysis(params: {
+    fen: string;
+    depth: number;
+    multipv?: number;
+    signal?: AbortSignal;
+    onProgress?: (partial: HyperionAnalysisResponse) => void;
+  }): Promise<HyperionAnalysisResponse> {
+    const doFetch = async (retryOn401: boolean): Promise<Response> => {
+      const tokens = loadTokens();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      };
+      if (tokens?.accessToken) {
+        headers.Authorization = `Bearer ${tokens.accessToken}`;
+      }
+
+      const res = await fetch(`${API_ROOT}/analysis/hyperion/stream`, {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({
+          fen: params.fen,
+          depth: params.depth,
+          multipv: params.multipv,
+        }),
+        signal: params.signal,
+      });
+
+      if (res.status === 401 && retryOn401) {
+        const refreshed = await refreshSessionTokens();
+        if (refreshed) {
+          return doFetch(false);
+        }
+        saveTokens(null);
+        unauthorizedHandler?.();
+      }
+
+      return res;
+    };
+
+    const res = await doFetch(true);
+    if (!res.ok) {
+      const raw = await res.text();
+      let msg = `Request failed with HTTP ${res.status}`;
+      let code: string | undefined;
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw) as { error?: unknown; code?: unknown };
+          if (typeof parsed.error === 'string') msg = parsed.error;
+          if (typeof parsed.code === 'string') code = parsed.code;
+        } catch {
+          // ignore
+        }
+      }
+      throw new ApiError(res.status, msg, code);
+    }
+
+    const reader = res.body?.getReader();
+    if (!reader) {
+      throw new ApiError(500, 'Streaming response is unavailable.');
+    }
+
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalResult: HyperionAnalysisResponse | null = null;
+
+    const processFrame = (frame: string) => {
+      let eventName = 'message';
+      const dataLines: string[] = [];
+      for (const rawLine of frame.split(/\r?\n/)) {
+        if (rawLine.startsWith('event:')) {
+          eventName = rawLine.slice(6).trim();
+        } else if (rawLine.startsWith('data:')) {
+          dataLines.push(rawLine.slice(5).trim());
+        }
+      }
+      if (dataLines.length === 0) return;
+      const json = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+      if (eventName === 'progress') {
+        params.onProgress?.(json as unknown as HyperionAnalysisResponse);
+      } else if (eventName === 'result') {
+        finalResult = json as unknown as HyperionAnalysisResponse;
+      } else if (eventName === 'error') {
+        const status = typeof json.status === 'number' ? json.status : 500;
+        const msg = typeof json.error === 'string' ? json.error : 'Hyperion analysis failed.';
+        const code = typeof json.code === 'string' ? json.code : undefined;
+        throw new ApiError(status, msg, code);
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        let splitIdx = buffer.indexOf('\n\n');
+        while (splitIdx !== -1) {
+          const frame = buffer.slice(0, splitIdx);
+          buffer = buffer.slice(splitIdx + 2);
+          if (frame.trim()) {
+            processFrame(frame);
+          }
+          splitIdx = buffer.indexOf('\n\n');
+        }
+      }
+      if (buffer.trim()) {
+        processFrame(buffer);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    if (!finalResult) {
+      throw new ApiError(500, 'Engine stream ended before returning a final evaluation.');
+    }
+    return finalResult;
   },
 
   async getLichessExplorer(params: {

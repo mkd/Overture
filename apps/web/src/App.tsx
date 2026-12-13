@@ -11,6 +11,7 @@ import type {
   DeleteAccountResponse,
   EffectiveEntitlement,
   HealthResponse,
+  PieceStyle,
   PublicUser,
   RepertoireSummary,
   StatsOverviewResponse,
@@ -23,6 +24,27 @@ import { StudioView } from './views/StudioView';
 
 const THEME_KEY = 'overture_theme_v1';
 const BOARD_PRESET_KEY = 'overture_board_preset_v1';
+const PIECE_STYLE_KEY = 'overture_piece_style_v1';
+
+const VALID_THEMES = new Set<string>([
+  'dark',
+  'midnight',
+  'forest',
+  'espresso',
+  'light',
+  'nordic',
+  'system',
+]);
+const VALID_BOARDS = new Set<string>([
+  'walnut',
+  'slate',
+  'olive',
+  'tournament',
+  'midnight',
+  'mahogany',
+  'marble',
+]);
+const VALID_PIECES = new Set<string>(['classic', 'neo', 'merida', 'mono']);
 
 interface ToastItem {
   id: number;
@@ -30,22 +52,49 @@ interface ToastItem {
   tone: 'brass' | 'sage' | 'crimson';
 }
 
-function resolveAppliedTheme(pref: ThemePref): 'dark' | 'light' {
+function resolveAppliedTheme(
+  pref: ThemePref
+): 'dark' | 'midnight' | 'forest' | 'espresso' | 'light' | 'nordic' {
   if (pref === 'system') {
     return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
   }
   return pref;
 }
 
+function themeMetaColor(
+  theme: 'dark' | 'midnight' | 'forest' | 'espresso' | 'light' | 'nordic'
+): string {
+  switch (theme) {
+    case 'light':
+      return '#F7F5F0';
+    case 'nordic':
+      return '#F3F5F8';
+    case 'midnight':
+      return '#090D16';
+    case 'forest':
+      return '#09110E';
+    case 'espresso':
+      return '#110D0B';
+    case 'dark':
+    default:
+      return '#0B0C0E';
+  }
+}
+
 export function App() {
   const [theme, setTheme] = useState<ThemePref>(() => {
     const saved = localStorage.getItem(THEME_KEY);
-    return saved === 'light' || saved === 'system' ? saved : 'dark';
+    return saved && VALID_THEMES.has(saved) ? (saved as ThemePref) : 'dark';
   });
 
   const [boardPreset, setBoardPreset] = useState<BoardPreset>(() => {
     const saved = localStorage.getItem(BOARD_PRESET_KEY);
-    return saved === 'slate' || saved === 'olive' ? saved : 'walnut';
+    return saved && VALID_BOARDS.has(saved) ? (saved as BoardPreset) : 'walnut';
+  });
+
+  const [pieceStyle, setPieceStyle] = useState<PieceStyle>(() => {
+    const saved = localStorage.getItem(PIECE_STYLE_KEY);
+    return saved && VALID_PIECES.has(saved) ? (saved as PieceStyle) : 'classic';
   });
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -95,7 +144,7 @@ export function App() {
       document.documentElement.setAttribute('data-theme', effective);
       const meta = document.querySelector('meta[name="theme-color"]');
       if (meta) {
-        meta.setAttribute('content', effective === 'light' ? '#F7F5F0' : '#0B0C0E');
+        meta.setAttribute('content', themeMetaColor(effective));
       }
     };
     apply();
@@ -112,6 +161,10 @@ export function App() {
     localStorage.setItem(BOARD_PRESET_KEY, boardPreset);
   }, [boardPreset]);
 
+  useEffect(() => {
+    localStorage.setItem(PIECE_STYLE_KEY, pieceStyle);
+  }, [pieceStyle]);
+
   const refreshWorkspace = useCallback(async () => {
     setLoadingWorkspace(true);
     try {
@@ -125,6 +178,7 @@ export function App() {
       setEntitlement(acct.entitlement);
       setTheme(acct.user.themePref);
       setBoardPreset(acct.user.boardPreset);
+      setPieceStyle(acct.user.pieceStyle);
       setRepertoires(repsRes.repertoires);
       setStats(statsRes);
 
@@ -178,6 +232,7 @@ export function App() {
           setEntitlement(acct.entitlement);
           setTheme(acct.user.themePref);
           setBoardPreset(acct.user.boardPreset);
+          setPieceStyle(acct.user.pieceStyle);
         }
         await refreshWorkspace();
       } catch {
@@ -214,6 +269,7 @@ export function App() {
     setEntitlement(session.entitlement);
     setTheme(session.user.themePref);
     setBoardPreset(session.user.boardPreset);
+    setPieceStyle(session.user.pieceStyle);
     hasAutoSelectedInitialRepRef.current = false;
     setSandboxMode(false);
     setView('studio');
@@ -385,6 +441,7 @@ export function App() {
             onWorkspaceChanged={async () => {}}
             sandboxMode
             boardPreset={boardPreset}
+            pieceStyle={pieceStyle}
             entitlement={null}
             health={health}
             onStartDrill={() => setSandboxMode(false)}
@@ -400,6 +457,7 @@ export function App() {
             onWorkspaceChanged={refreshWorkspace}
             sandboxMode={false}
             boardPreset={boardPreset}
+            pieceStyle={pieceStyle}
             entitlement={entitlement}
             health={health}
             onStartDrill={opts => {
@@ -418,7 +476,9 @@ export function App() {
           <DrillView
             repertoires={repertoires}
             boardPreset={boardPreset}
+            pieceStyle={pieceStyle}
             defaultDuration={user!.preferredSessionMinutes}
+            dailyStreakDays={stats?.dailyStreakDays ?? 0}
             initialTarget={drillTarget}
             onFinishedSession={refreshWorkspace}
             onOpenBoard={() => setView('studio')}
@@ -462,8 +522,10 @@ export function App() {
         health={health}
         theme={theme}
         boardPreset={boardPreset}
+        pieceStyle={pieceStyle}
         onChangeTheme={setTheme}
         onChangeBoardPreset={setBoardPreset}
+        onChangePieceStyle={setPieceStyle}
         onUpdatedAccount={refreshWorkspace}
         onSignedOut={handleSignedOut}
         onDeletedAccount={handleDeletedAccount}

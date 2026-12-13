@@ -4,7 +4,15 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import Stripe from 'stripe';
 import { z } from 'zod';
 import { getUserEntitlement } from '../billing/entitlements';
-import { HttpError, toPublicUser, type ServerContext, type UserRow } from '../context';
+import {
+  HttpError,
+  VALID_BOARD_PRESETS,
+  VALID_PIECE_STYLES,
+  VALID_THEME_PREFS,
+  toPublicUser,
+  type ServerContext,
+  type UserRow,
+} from '../context';
 import type { DbQueryable } from '../db/client';
 import {
   encodeOAuthState,
@@ -22,7 +30,7 @@ import { isSmtpConfigured, sendPasswordResetEmail, sendWelcomeEmail } from './em
 import { requireAuth, type AuthEnv } from './middleware';
 
 const USER_COLS =
-  'id, email, password_hash, display_name, role, preferred_session_minutes, avatar_url, theme_pref, board_preset, created_at, updated_at';
+  'id, email, password_hash, display_name, role, preferred_session_minutes, avatar_url, theme_pref, board_preset, piece_style, created_at, updated_at';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AVATAR_DATA_URL_RE = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/;
@@ -80,15 +88,17 @@ const patchAccountSchema = z
     preferredSessionMinutes: z
       .union([z.literal(5), z.literal(10), z.literal(15)])
       .optional(),
-    themePref: z.enum(['dark', 'light', 'system']).optional(),
-    boardPreset: z.enum(['walnut', 'slate', 'olive']).optional(),
+    themePref: z.enum(VALID_THEME_PREFS).optional(),
+    boardPreset: z.enum(VALID_BOARD_PRESETS).optional(),
+    pieceStyle: z.enum(VALID_PIECE_STYLES).optional(),
   })
   .refine(
     data =>
       data.displayName !== undefined ||
       data.preferredSessionMinutes !== undefined ||
       data.themePref !== undefined ||
-      data.boardPreset !== undefined,
+      data.boardPreset !== undefined ||
+      data.pieceStyle !== undefined,
     { message: 'At least one account setting must be provided.' }
   );
 
@@ -209,7 +219,7 @@ async function findOrCreateOAuthUser(
   const existingLink = await db.query<UserRow>(
     `SELECT u.id, u.email, u.password_hash, u.display_name, u.role,
             u.preferred_session_minutes, u.avatar_url, u.theme_pref, u.board_preset,
-            u.created_at, u.updated_at
+            u.piece_style, u.created_at, u.updated_at
      FROM oauth_identities oi
      JOIN users u ON u.id = oi.user_id
      WHERE oi.provider = $1 AND oi.provider_user_id = $2`,
@@ -810,14 +820,16 @@ export function createAuthRoutes(ctx: ServerContext): Hono<AuthEnv> {
            preferred_session_minutes = COALESCE($2, preferred_session_minutes),
            theme_pref = COALESCE($3, theme_pref),
            board_preset = COALESCE($4, board_preset),
+           piece_style = COALESCE($5, piece_style),
            updated_at = NOW()
-       WHERE id = $5
+       WHERE id = $6
        RETURNING ${USER_COLS}`,
       [
         body.displayName ?? null,
         body.preferredSessionMinutes ?? null,
         body.themePref ?? null,
         body.boardPreset ?? null,
+        body.pieceStyle ?? null,
         user.id,
       ]
     );

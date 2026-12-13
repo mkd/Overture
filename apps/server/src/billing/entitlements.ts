@@ -45,6 +45,7 @@ export interface EffectiveEntitlement {
     dailyQuickAnalyses: number | null;
     quickMaxDepth: number;
     deepMaxDepth: number;
+    ultraMaxDepth: number;
     deepMaxMultiPv: number;
   };
   quickAnalysesUsedToday: number;
@@ -97,9 +98,10 @@ export function computeEffectiveEntitlement(params: {
       maxRepertoires: isPro ? null : FREE_MAX_REPERTOIRES,
       maxTotalMoves: isPro ? null : FREE_MAX_TOTAL_MOVES,
       dailyQuickAnalyses: isPro ? null : FREE_DAILY_QUICK_ANALYSES,
-      quickMaxDepth: 16,
-      deepMaxDepth: 22,
-      deepMaxMultiPv: 5,
+      quickMaxDepth: 20,
+      deepMaxDepth: 40,
+      ultraMaxDepth: 48,
+      deepMaxMultiPv: 3,
     },
     quickAnalysesUsedToday: quickUsedToday,
     quickAnalysesRemainingToday: isPro

@@ -145,7 +145,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     hyperionThreads: clampInt(env.HYPERION_THREADS, 1, 1, 2),
     hyperionHashMb: clampInt(env.HYPERION_HASH_MB, 128, 16, 256),
     hyperionMaxQueue: clampInt(env.HYPERION_MAX_QUEUE, 24, 1, 200),
-    hyperionTimeoutMs: clampInt(env.HYPERION_TIMEOUT_MS, 25000, 1000, 120000),
+    hyperionTimeoutMs: clampInt(env.HYPERION_TIMEOUT_MS, 65000, 1000, 120000),
     hyperionSyzygyPath: env.HYPERION_SYZYGY_PATH?.trim() || '',
     lichessApiToken: env.LICHESS_API_TOKEN?.trim() || '',
     smtpHost: env.SMTP_HOST?.trim() || '',

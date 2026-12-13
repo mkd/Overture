@@ -1,19 +1,36 @@
 import { toFullFen, type Side } from '@overture/core';
 import { Chess, type Move, type Square } from 'chess.js';
-import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import type { BoardOverlayArrow, BoardPreset } from '../../lib/types';
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import type { BoardOverlayArrow, BoardPreset, PieceStyle } from '../../lib/types';
 import { PieceSvg, type PieceCode } from './PieceSvg';
 
 interface ChessboardProps {
   fen: string;
   orientation: Side;
   preset: BoardPreset;
+  pieceStyle?: PieceStyle;
   interactive?: boolean;
   lastMove?: { from: string; to: string } | null;
   feedbackSquare?: { square: string; tone: 'sage' | 'brass' | 'crimson' } | null;
+  lineCompleteSquare?: string | null;
+  shakeSquare?: string | null;
   arrows?: BoardOverlayArrow[];
   onMove?: (move: { from: string; to: string; promotion?: 'q' | 'r' | 'b' | 'n' }) => void;
   onToggleArrow?: (arrow: { from: string; to: string }) => void;
+}
+
+interface GlideOffset {
+  dx: number;
+  dy: number;
+  epoch: number;
 }
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] as const;
@@ -57,13 +74,105 @@ function arrowStrokeColor(color: BoardOverlayArrow['color']): string {
   }
 }
 
+function buildPieceMap(matrix: ReturnType<Chess['board']>): Map<string, PieceCode> {
+  const map = new Map<string, PieceCode>();
+  for (let r = 0; r < 8; r++) {
+    for (let f = 0; f < 8; f++) {
+      const cell = matrix[7 - r]?.[f];
+      if (!cell) continue;
+      const sq = `${FILES[f] ?? 'a'}${r + 1}`;
+      map.set(sq, `${cell.color}${cell.type.toUpperCase()}` as PieceCode);
+    }
+  }
+  return map;
+}
+
+function computeGlideOffsets(params: {
+  prevMap: Map<string, PieceCode>;
+  nextMap: Map<string, PieceCode>;
+  orientation: Side;
+  lastMove?: { from: string; to: string } | null;
+  justDraggedMoveKey: string | null;
+  epoch: number;
+}): Map<string, GlideOffset> {
+  const { prevMap, nextMap, orientation, lastMove, justDraggedMoveKey, epoch } = params;
+
+  const vacated = new Map<string, PieceCode>();
+  const appeared = new Map<string, PieceCode>();
+
+  for (const [sq, piece] of prevMap) {
+    if (nextMap.get(sq) !== piece) {
+      vacated.set(sq, piece);
+    }
+  }
+  for (const [sq, piece] of nextMap) {
+    if (prevMap.get(sq) !== piece) {
+      appeared.set(sq, piece);
+    }
+  }
+
+  // Skip re-animating a piece the user physically dragged onto its destination
+  if (lastMove && justDraggedMoveKey === `${lastMove.from}-${lastMove.to}`) {
+    vacated.delete(lastMove.from);
+    appeared.delete(lastMove.to);
+  }
+
+  const pairs: Array<{ from: string; to: string }> = [];
+
+  if (lastMove && vacated.has(lastMove.from) && appeared.has(lastMove.to)) {
+    pairs.push({ from: lastMove.from, to: lastMove.to });
+    vacated.delete(lastMove.from);
+    appeared.delete(lastMove.to);
+  }
+
+  for (const [toSq, piece] of appeared) {
+    const toGrid = squareToGrid(toSq, orientation);
+    if (!toGrid) continue;
+
+    let bestFrom: string | null = null;
+    let bestDist = Infinity;
+
+    for (const [fromSq, fromPiece] of vacated) {
+      if (fromPiece !== piece) continue;
+      const fromGrid = squareToGrid(fromSq, orientation);
+      if (!fromGrid) continue;
+      const dist = Math.hypot(fromGrid.col - toGrid.col, fromGrid.row - toGrid.row);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestFrom = fromSq;
+      }
+    }
+
+    if (bestFrom) {
+      pairs.push({ from: bestFrom, to: toSq });
+      vacated.delete(bestFrom);
+    }
+  }
+
+  const out = new Map<string, GlideOffset>();
+  for (const pair of pairs) {
+    const fg = squareToGrid(pair.from, orientation);
+    const tg = squareToGrid(pair.to, orientation);
+    if (!fg || !tg) continue;
+    out.set(pair.to, {
+      dx: fg.col - tg.col,
+      dy: fg.row - tg.row,
+      epoch,
+    });
+  }
+  return out;
+}
+
 export function Chessboard({
   fen,
   orientation,
   preset,
+  pieceStyle = 'classic',
   interactive = true,
   lastMove,
   feedbackSquare,
+  lineCompleteSquare,
+  shakeSquare,
   arrows = [],
   onMove,
   onToggleArrow,
@@ -84,6 +193,16 @@ export function Chessboard({
     sizePx: number;
   } | null>(null);
   const rightDragFromRef = useRef<string | null>(null);
+  const justDraggedMoveRef = useRef<string | null>(null);
+
+  const snapshotRef = useRef<{
+    fen: string;
+    orientation: Side;
+    map: Map<string, PieceCode>;
+    epoch: number;
+  } | null>(null);
+  const lastEpochBySqRef = useRef<Map<string, number>>(new Map());
+  const [activeGlides, setActiveGlides] = useState<Map<string, GlideOffset>>(() => new Map());
 
   const game = useMemo(() => {
     try {
@@ -94,7 +213,53 @@ export function Chessboard({
   }, [fen]);
 
   const boardMatrix = useMemo(() => game.board(), [game]);
+  const pieceMap = useMemo(() => buildPieceMap(boardMatrix), [boardMatrix]);
   const turn = game.turn();
+
+  useLayoutEffect(() => {
+    const prev = snapshotRef.current;
+    if (prev && prev.fen !== fen && prev.orientation === orientation) {
+      const nextEpoch = prev.epoch + 1;
+      const glides = computeGlideOffsets({
+        prevMap: prev.map,
+        nextMap: pieceMap,
+        orientation,
+        lastMove,
+        justDraggedMoveKey: justDraggedMoveRef.current,
+        epoch: nextEpoch,
+      });
+      snapshotRef.current = { fen, orientation, map: pieceMap, epoch: nextEpoch };
+      justDraggedMoveRef.current = null;
+      if (glides.size > 0) {
+        for (const [sq, g] of glides) {
+          lastEpochBySqRef.current.set(sq, g.epoch);
+        }
+        setActiveGlides(glides);
+      } else {
+        setActiveGlides(new Map());
+      }
+      return;
+    }
+
+    snapshotRef.current = {
+      fen,
+      orientation,
+      map: pieceMap,
+      epoch: prev?.epoch ?? 0,
+    };
+    justDraggedMoveRef.current = null;
+    if (prev && prev.orientation !== orientation) {
+      setActiveGlides(new Map());
+    }
+  }, [fen, orientation, pieceMap, lastMove]);
+
+  useEffect(() => {
+    if (activeGlides.size === 0) return;
+    const id = setTimeout(() => {
+      setActiveGlides(new Map());
+    }, 230);
+    return () => clearTimeout(id);
+  }, [activeGlides]);
 
   const legalMovesForSelected = useMemo(() => {
     if (!interactive || !selectedSquare) return new Map<string, Move[]>();
@@ -107,14 +272,6 @@ export function Chessboard({
     }
     return byDest;
   }, [game, interactive, selectedSquare]);
-
-  const getPieceAtSquare = (sq: string): PieceCode | null => {
-    const fileIdx = (sq.charCodeAt(0) - 97) | 0;
-    const rankIdx = Number(sq[1]) - 1;
-    const cell = boardMatrix[7 - rankIdx]?.[fileIdx];
-    if (!cell) return null;
-    return `${cell.color}${cell.type.toUpperCase()}` as PieceCode;
-  };
 
   const getSquareFromPoint = (clientX: number, clientY: number): string | null => {
     const rect = boardRef.current?.getBoundingClientRect();
@@ -132,7 +289,7 @@ export function Chessboard({
     return gridToSquare(row, col, orientation);
   };
 
-  const commitMove = (from: string, to: string) => {
+  const commitMove = (from: string, to: string, wasDragged = false) => {
     if (!interactive || !onMove) return;
     const candidates = game.moves({ square: from as Square, verbose: true }).filter(m => m.to === to);
     if (candidates.length === 0) return;
@@ -144,6 +301,9 @@ export function Chessboard({
       return;
     }
 
+    if (wasDragged) {
+      justDraggedMoveRef.current = `${from}-${to}`;
+    }
     setSelectedSquare(null);
     onMove({ from, to });
   };
@@ -159,13 +319,12 @@ export function Chessboard({
     }
     if (e.button !== 0 || !interactive) return;
 
-    // Clicking a highlighted destination executes the move immediately
     if (selectedSquare && legalMovesForSelected.has(sq)) {
-      commitMove(selectedSquare, sq);
+      commitMove(selectedSquare, sq, false);
       return;
     }
 
-    const piece = getPieceAtSquare(sq);
+    const piece = pieceMap.get(sq) ?? null;
     if (!piece || piece[0] !== turn) {
       setSelectedSquare(null);
       return;
@@ -220,7 +379,7 @@ export function Chessboard({
     if (current.active) {
       const target = getSquareFromPoint(e.clientX, e.clientY);
       if (target && target !== current.from) {
-        commitMove(current.from, target);
+        commitMove(current.from, target, true);
       }
     }
   };
@@ -240,8 +399,7 @@ export function Chessboard({
         const fileIdx = (sq.charCodeAt(0) - 97) | 0;
         const rankIdx = Number(sq[1]) - 1;
         const isLight = (fileIdx + rankIdx) % 2 === 1;
-        const cell = boardMatrix[7 - rankIdx]?.[fileIdx];
-        const piece = cell ? (`${cell.color}${cell.type.toUpperCase()}` as PieceCode) : null;
+        const piece = pieceMap.get(sq) ?? null;
 
         out.push({
           sq,
@@ -253,7 +411,7 @@ export function Chessboard({
       }
     }
     return out;
-  }, [boardMatrix, orientation]);
+  }, [pieceMap, orientation]);
 
   return (
     <div
@@ -269,8 +427,12 @@ export function Chessboard({
           const isLastMove = lastMove?.from === cell.sq || lastMove?.to === cell.sq;
           const isSelected = selectedSquare === cell.sq;
           const isFeedback = feedbackSquare?.square === cell.sq;
+          const isLineComplete = lineCompleteSquare === cell.sq;
+          const isShake = shakeSquare === cell.sq;
           const isLegalTarget = legalMovesForSelected.has(cell.sq);
           const isHiddenByDrag = dragState?.active && dragState.from === cell.sq;
+          const glide = activeGlides.get(cell.sq);
+          const pieceEpoch = lastEpochBySqRef.current.get(cell.sq) ?? 0;
 
           const classes = [
             'board-square',
@@ -279,9 +441,18 @@ export function Chessboard({
             isLastMove ? 'last-move' : '',
             isSelected ? 'selected' : '',
             isFeedback ? `feedback-${feedbackSquare.tone}` : '',
+            isLineComplete ? 'line-complete' : '',
+            isShake ? 'shake' : '',
           ]
             .filter(Boolean)
             .join(' ');
+
+          const glideStyle = glide
+            ? ({
+                '--glide-x': `${glide.dx * 100}%`,
+                '--glide-y': `${glide.dy * 100}%`,
+              } as CSSProperties)
+            : undefined;
 
           return (
             <div key={cell.sq} className={classes} data-square={cell.sq}>
@@ -292,7 +463,13 @@ export function Chessboard({
               {isLegalTarget && cell.piece && <span className="legal-ring" />}
 
               {cell.piece && !isHiddenByDrag && (
-                <PieceSvg piece={cell.piece} className="board-piece" />
+                <div
+                  key={`${cell.sq}-${cell.piece}-${pieceEpoch}`}
+                  className={`board-piece ${glide ? 'piece-gliding' : ''}`}
+                  style={glideStyle}
+                >
+                  <PieceSvg piece={cell.piece} pieceStyle={pieceStyle} />
+                </div>
               )}
             </div>
           );
@@ -360,7 +537,11 @@ export function Chessboard({
             height: dragState.sizePx,
           }}
         >
-          <PieceSvg piece={dragState.piece} style={{ width: '100%', height: '100%' }} />
+          <PieceSvg
+            piece={dragState.piece}
+            pieceStyle={pieceStyle}
+            style={{ width: '100%', height: '100%' }}
+          />
         </div>
       )}
 
@@ -381,6 +562,7 @@ export function Chessboard({
               >
                 <PieceSvg
                   piece={`${turn}${promo.toUpperCase()}` as PieceCode}
+                  pieceStyle={pieceStyle}
                   style={{ width: '100%', height: '100%' }}
                 />
               </button>

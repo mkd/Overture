@@ -6,8 +6,6 @@ import {
   KeyRound,
   LogOut,
   Monitor,
-  Moon,
-  Sun,
   Trash2,
   X,
 } from 'lucide-react';
@@ -19,9 +17,11 @@ import type {
   DeleteAccountResponse,
   EffectiveEntitlement,
   HealthResponse,
+  PieceStyle,
   PublicUser,
   ThemePref,
 } from '../lib/types';
+import { PieceSvg } from './board/PieceSvg';
 
 export type SettingsTab = 'profile' | 'security' | 'appearance' | 'billing';
 
@@ -34,8 +34,10 @@ interface SettingsModalProps {
   health: HealthResponse | null;
   theme: ThemePref;
   boardPreset: BoardPreset;
+  pieceStyle: PieceStyle;
   onChangeTheme: (theme: ThemePref) => void;
   onChangeBoardPreset: (preset: BoardPreset) => void;
+  onChangePieceStyle: (style: PieceStyle) => void;
   onUpdatedAccount: () => Promise<void>;
   onSignedOut: () => void;
   onDeletedAccount: (result: DeleteAccountResponse) => void;
@@ -43,10 +45,31 @@ interface SettingsModalProps {
   onToast: (message: string, tone?: 'brass' | 'sage' | 'crimson') => void;
 }
 
+const APP_THEMES: Array<{ id: ThemePref; label: string; bg: string; accent: string }> = [
+  { id: 'dark', label: 'Obsidian Brass', bg: '#0B0C0E', accent: '#C9A96E' },
+  { id: 'midnight', label: 'Midnight Indigo', bg: '#090D16', accent: '#7EA8F8' },
+  { id: 'forest', label: 'Forest Velvet', bg: '#09110E', accent: '#D4B475' },
+  { id: 'espresso', label: 'Warm Espresso', bg: '#110D0B', accent: '#DCA167' },
+  { id: 'light', label: 'Ivory Paper', bg: '#F7F5F0', accent: '#9A7B42' },
+  { id: 'nordic', label: 'Nordic Mist', bg: '#F3F5F8', accent: '#2F5D8A' },
+  { id: 'system', label: 'System', bg: '', accent: '' },
+];
+
 const BOARD_PRESETS: Array<{ id: BoardPreset; label: string; light: string; dark: string }> = [
   { id: 'walnut', label: 'Walnut', light: '#E8DFD1', dark: '#9E8267' },
   { id: 'slate', label: 'Slate', light: '#E4E6E8', dark: '#7E8792' },
   { id: 'olive', label: 'Olive', light: '#ECEEE6', dark: '#7B8C72' },
+  { id: 'tournament', label: 'Tournament', light: '#EEEED2', dark: '#769656' },
+  { id: 'midnight', label: 'Midnight', light: '#DEE4EC', dark: '#5C7699' },
+  { id: 'mahogany', label: 'Mahogany', light: '#F0DCC8', dark: '#8C4E38' },
+  { id: 'marble', label: 'Marble', light: '#F2F2F0', dark: '#9BA0A8' },
+];
+
+const PIECE_STYLES: Array<{ id: PieceStyle; label: string }> = [
+  { id: 'classic', label: 'Classic' },
+  { id: 'neo', label: 'Neo' },
+  { id: 'merida', label: 'Merida' },
+  { id: 'mono', label: 'Mono' },
 ];
 
 function formatRenewalDate(iso: string | null): string {
@@ -88,8 +111,10 @@ export function SettingsModal({
   providers,
   theme,
   boardPreset,
+  pieceStyle,
   onChangeTheme,
   onChangeBoardPreset,
+  onChangePieceStyle,
   onUpdatedAccount,
   onSignedOut,
   onDeletedAccount,
@@ -219,6 +244,16 @@ export function SettingsModal({
     if (!user) return;
     try {
       await api.updateAccount({ boardPreset: nextPreset });
+    } catch {
+      // local preference already applied
+    }
+  };
+
+  const handleSavePieceStyle = async (nextStyle: PieceStyle) => {
+    onChangePieceStyle(nextStyle);
+    if (!user) return;
+    try {
+      await api.updateAccount({ pieceStyle: nextStyle });
     } catch {
       // local preference already applied
     }
@@ -502,57 +537,78 @@ export function SettingsModal({
         )}
 
         {tab === 'appearance' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
             <section className="field">
-              <span className="field-label">Interface Theme</span>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${theme === 'dark' ? 'btn-primary' : ''}`}
-                  onClick={() => void handleSaveTheme('dark')}
-                >
-                  <Moon size={14} />
-                  Dark
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${theme === 'light' ? 'btn-primary' : ''}`}
-                  onClick={() => void handleSaveTheme('light')}
-                >
-                  <Sun size={14} />
-                  Light
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${theme === 'system' ? 'btn-primary' : ''}`}
-                  onClick={() => void handleSaveTheme('system')}
-                >
-                  <Monitor size={14} />
-                  System
-                </button>
+              <span className="field-label">App Theme</span>
+              <div className="theme-swatch-grid">
+                {APP_THEMES.map(item => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`swatch-card ${theme === item.id ? 'active' : ''}`}
+                    onClick={() => void handleSaveTheme(item.id)}
+                  >
+                    {item.id === 'system' ? (
+                      <Monitor size={16} color="var(--text-secondary)" />
+                    ) : (
+                      <span
+                        style={{
+                          width: 18,
+                          height: 18,
+                          borderRadius: '50%',
+                          background: `linear-gradient(135deg, ${item.bg} 52%, ${item.accent} 48%)`,
+                          border: '1px solid var(--border-strong)',
+                          flexShrink: 0,
+                        }}
+                      />
+                    )}
+                    <span>{item.label}</span>
+                  </button>
+                ))}
               </div>
             </section>
 
             <section className="field">
-              <span className="field-label">Chessboard Surface</span>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <span className="field-label">Board Surface</span>
+              <div className="board-swatch-grid">
                 {BOARD_PRESETS.map(p => (
                   <button
                     key={p.id}
                     type="button"
-                    className={`btn btn-sm ${boardPreset === p.id ? 'btn-primary' : ''}`}
+                    className={`swatch-card ${boardPreset === p.id ? 'active' : ''}`}
                     onClick={() => void handleSaveBoardPreset(p.id)}
                   >
                     <span
                       style={{
-                        width: 14,
-                        height: 14,
+                        width: 16,
+                        height: 16,
                         borderRadius: 4,
                         background: `linear-gradient(135deg, ${p.light} 50%, ${p.dark} 50%)`,
-                        border: '1px solid rgba(0,0,0,0.2)',
+                        border: '1px solid rgba(0,0,0,0.22)',
+                        flexShrink: 0,
                       }}
                     />
-                    {p.label}
+                    <span>{p.label}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            <section className="field">
+              <span className="field-label">Piece Style</span>
+              <div className="piece-swatch-grid">
+                {PIECE_STYLES.map(ps => (
+                  <button
+                    key={ps.id}
+                    type="button"
+                    className={`piece-swatch-card ${pieceStyle === ps.id ? 'active' : ''}`}
+                    onClick={() => void handleSavePieceStyle(ps.id)}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                      <PieceSvg piece="wN" pieceStyle={ps.id} style={{ width: 26, height: 26 }} />
+                      <PieceSvg piece="bQ" pieceStyle={ps.id} style={{ width: 26, height: 26 }} />
+                    </div>
+                    <span>{ps.label}</span>
                   </button>
                 ))}
               </div>
@@ -627,6 +683,12 @@ export function SettingsModal({
                         {effectiveEntitlement.source === 'apple' ? 'Apple App Store' : 'Stripe'}
                       </span>
                     </div>
+                    {(effectiveEntitlement.creditsBalance ?? 0) > 0 && (
+                      <div className="membership-row">
+                        <span>Ultra-Deep credits</span>
+                        <span className="tabular">{effectiveEntitlement.creditsBalance} remaining</span>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -641,6 +703,36 @@ export function SettingsModal({
                     <CreditCard size={14} />
                     {checkoutLoading === 'portal' ? 'Opening…' : 'Manage Subscription'}
                   </button>
+                )}
+
+                {billing?.stripeConfigured && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      padding: '10px 14px',
+                      borderRadius: 'var(--radius-md)',
+                      background: 'var(--surface-secondary)',
+                      border: '1px solid var(--border-hairline)',
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: 13 }}>50 Ultra-Deep Credits</div>
+                      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                        €{billing.pricing.creditsPackEur} one-time · depths above 40
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={checkoutLoading !== null}
+                      onClick={() => void handleCheckout('credits_50')}
+                    >
+                      {checkoutLoading === 'credits_50' ? 'Opening…' : 'Buy'}
+                    </button>
+                  </div>
                 )}
               </>
             ) : (
@@ -660,7 +752,7 @@ export function SettingsModal({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                     <span style={{ fontWeight: 600, fontSize: 13 }}>Free Plan</span>
                     <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                      2 repertoires · 300 moves
+                      2 repertoires · 300 moves · Depth 20
                     </span>
                   </div>
                   {(effectiveEntitlement?.creditsBalance ?? 0) > 0 && (
@@ -689,7 +781,7 @@ export function SettingsModal({
                     </div>
                     <div>
                       <Check size={13} color="var(--accent)" />
-                      Unlimited deep Hyperion analysis
+                      Deep Hyperion analysis up to depth 40
                     </div>
                     <div>
                       <Check size={13} color="var(--accent)" />
@@ -741,7 +833,7 @@ export function SettingsModal({
                     <div>
                       <div style={{ fontWeight: 600, fontSize: 13 }}>50 Analysis Credits</div>
                       <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                        €{billing.pricing.creditsPackEur} one-time · never expires
+                        €{billing.pricing.creditsPackEur} one-time · deep &amp; ultra-deep lines
                       </div>
                     </div>
                     <button

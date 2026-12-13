@@ -21,6 +21,7 @@ import {
   Play,
   Plus,
   Save,
+  Square,
   Trash2,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -37,6 +38,7 @@ import type {
   HealthResponse,
   HyperionAnalysisResponse,
   LichessExplorerResponse,
+  PieceStyle,
   RepertoireDetailResponse,
   RepertoireSummary,
 } from '../lib/types';
@@ -48,12 +50,84 @@ interface StudioViewProps {
   onWorkspaceChanged: () => Promise<void>;
   sandboxMode: boolean;
   boardPreset: BoardPreset;
+  pieceStyle: PieceStyle;
   entitlement: EffectiveEntitlement | null;
   health: HealthResponse | null;
   onStartDrill: (opts: { repertoireId?: string; chapterId?: string }) => void;
   onOpenSettings: (tab?: SettingsTab) => void;
   onRequestAuth: () => void;
   onToast: (message: string, tone?: 'brass' | 'sage' | 'crimson') => void;
+}
+
+interface NextDepthStep {
+  targetDepth: number;
+  tier: 'free' | 'pro' | 'ultra';
+  requiresUpgrade: boolean;
+  costsCredit: boolean;
+}
+
+const PRO_DEPTH_STEPS = [22, 26, 30, 35, 40] as const;
+const ULTRA_DEPTH_STEPS = [44, 48] as const;
+
+function getInitialTargetDepth(entitlement: EffectiveEntitlement | null): number {
+  return entitlement?.isPro ? 22 : 20;
+}
+
+function getNextDepthStep(
+  analysis: HyperionAnalysisResponse,
+  entitlement: EffectiveEntitlement | null
+): NextDepthStep | null {
+  const basisDepth = analysis.cappedByTime
+    ? Math.max(analysis.depth, analysis.requestedDepth ?? analysis.depth)
+    : analysis.depth;
+
+  if (!entitlement?.isPro) {
+    if (basisDepth < 20) {
+      return { targetDepth: 20, tier: 'free', requiresUpgrade: false, costsCredit: false };
+    }
+    const nextPro = PRO_DEPTH_STEPS.find(d => d > basisDepth);
+    if (nextPro) {
+      const hasCredit = (entitlement?.creditsBalance ?? 0) >= 1;
+      return {
+        targetDepth: nextPro,
+        tier: 'pro',
+        requiresUpgrade: !hasCredit,
+        costsCredit: hasCredit,
+      };
+    }
+    return null;
+  }
+
+  const nextPro = PRO_DEPTH_STEPS.find(d => d > basisDepth);
+  if (nextPro) {
+    return { targetDepth: nextPro, tier: 'pro', requiresUpgrade: false, costsCredit: false };
+  }
+
+  const nextUltra = ULTRA_DEPTH_STEPS.find(d => d > basisDepth);
+  if (nextUltra) {
+    const needsCredit = !entitlement.isLifetime;
+    return {
+      targetDepth: nextUltra,
+      tier: 'ultra',
+      requiresUpgrade: needsCredit && entitlement.creditsBalance < 1,
+      costsCredit: needsCredit,
+    };
+  }
+
+  return null;
+}
+
+function formatStepButtonLabel(step: NextDepthStep): string {
+  if (step.tier === 'pro' && step.requiresUpgrade) {
+    return `+ d${step.targetDepth} · Pro`;
+  }
+  if (step.tier === 'ultra' && step.requiresUpgrade) {
+    return `+ d${step.targetDepth} · Credits`;
+  }
+  if (step.costsCredit) {
+    return `+ d${step.targetDepth} · 1 cr`;
+  }
+  return `+ d${step.targetDepth}`;
 }
 
 interface HistoryNode {
@@ -79,6 +153,7 @@ export function StudioView({
   onWorkspaceChanged,
   sandboxMode,
   boardPreset,
+  pieceStyle,
   entitlement,
   health,
   onStartDrill,
@@ -111,7 +186,10 @@ export function StudioView({
   // Hyperion state
   const [analysis, setAnalysis] = useState<HyperionAnalysisResponse | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
+  const [streamingDepth, setStreamingDepth] = useState<number | null>(null);
+  const [targetAnalysisDepth, setTargetAnalysisDepth] = useState<number | null>(null);
   const [showEngineArrow, setShowEngineArrow] = useState(true);
+  const analysisAbortRef = useRef<AbortController | null>(null);
 
   // Lichess explorer state
   const [lichessSource, setLichessSource] = useState<'masters' | 'lichess'>('masters');
@@ -223,10 +301,21 @@ export function StudioView({
     return false;
   }, [sandboxMode, cursor, history, graph]);
 
-  // Clear stale Hyperion result when position changes
+  // Cancel active search and clear stale Hyperion result when position changes
   useEffect(() => {
+    analysisAbortRef.current?.abort();
+    analysisAbortRef.current = null;
+    setAnalyzing(false);
+    setStreamingDepth(null);
+    setTargetAnalysisDepth(null);
     setAnalysis(prev => (prev?.canonicalFen === currentFen ? prev : null));
   }, [currentFen]);
+
+  useEffect(() => {
+    return () => {
+      analysisAbortRef.current?.abort();
+    };
+  }, []);
 
   // Always fetch Lichess Explorer for the current board position
   useEffect(() => {
@@ -544,22 +633,51 @@ export function StudioView({
     }
   };
 
-  const runHyperion = async (mode: 'quick' | 'deep') => {
+  const stopHyperion = useCallback(() => {
+    analysisAbortRef.current?.abort();
+    analysisAbortRef.current = null;
+    setAnalyzing(false);
+    setStreamingDepth(null);
+    setTargetAnalysisDepth(null);
+  }, []);
+
+  const runHyperion = async (targetDepth: number) => {
     if (sandboxMode) {
       onToast('Sign in to run Hyperion analysis.', 'brass');
       onRequestAuth();
       return;
     }
+    analysisAbortRef.current?.abort();
+    const ac = new AbortController();
+    analysisAbortRef.current = ac;
+
     setAnalyzing(true);
+    setStreamingDepth(0);
+    setTargetAnalysisDepth(targetDepth);
+
     try {
-      const res = await api.analyzeHyperion({
+      const res = await api.streamHyperionAnalysis({
         fen: currentFen,
-        mode,
-        depth: mode === 'quick' ? 16 : 22,
-        multipv: mode === 'quick' ? 1 : 3,
+        depth: targetDepth,
+        multipv: entitlement?.isPro ? 3 : 1,
+        signal: ac.signal,
+        onProgress: partial => {
+          setStreamingDepth(partial.depth);
+          setAnalysis(prev =>
+            prev && prev.canonicalFen === partial.canonicalFen && prev.depth > partial.depth
+              ? prev
+              : partial
+          );
+        },
       });
       setAnalysis(res);
+      if (res.creditConsumed || !entitlement?.isPro) {
+        void onWorkspaceChanged();
+      }
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
       if (err instanceof ApiError && err.status === 402) {
         onToast(err.message, 'brass');
         onOpenSettings('billing');
@@ -567,8 +685,27 @@ export function StudioView({
         onToast(err instanceof Error ? err.message : 'Hyperion analysis failed.', 'crimson');
       }
     } finally {
+      if (analysisAbortRef.current === ac) {
+        analysisAbortRef.current = null;
+      }
       setAnalyzing(false);
+      setStreamingDepth(null);
+      setTargetAnalysisDepth(null);
     }
+  };
+
+  const handleNextStepClick = (step: NextDepthStep) => {
+    if (step.requiresUpgrade) {
+      onToast(
+        step.tier === 'ultra'
+          ? 'Ultra-deep analysis above depth 40 uses Analysis Credits (€0.99 for 50).'
+          : 'Depth above 20 requires Overture Pro or Analysis Credits.',
+        'brass'
+      );
+      onOpenSettings('billing');
+      return;
+    }
+    void runHyperion(step.targetDepth);
   };
 
   const boardArrows: BoardOverlayArrow[] = useMemo(() => {
@@ -596,6 +733,7 @@ export function StudioView({
   }, [activeEdge?.arrows, activeTab, outgoingMoves, showEngineArrow, analysis?.bestMoveUci]);
 
   const primaryEvalLine = analysis?.lines[0] ?? null;
+  const nextDepthStep = analysis ? getNextDepthStep(analysis, entitlement) : null;
   const activeRepDisplayName =
     detail &&
     detail.repertoire.name !== 'White Repertoire' &&
@@ -612,6 +750,7 @@ export function StudioView({
             fen={currentFen}
             orientation={orientation}
             preset={boardPreset}
+            pieceStyle={pieceStyle}
             lastMove={
               currentNode.from && currentNode.to
                 ? { from: currentNode.from, to: currentNode.to }
@@ -797,21 +936,24 @@ export function StudioView({
           </div>
         </div>
 
-        {/* Slim 1-line Hyperion quick evaluation bar */}
+        {/* Slim 1-line Lichess-style Hyperion bar */}
         <div className="hyperion-strip">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+            {analyzing && <span className="live-pulse-dot" aria-hidden="true" />}
             {primaryEvalLine ? (
               <>
                 <span className="badge badge-brass tabular">
                   {formatEvalScore(primaryEvalLine)}
                 </span>
-                <span className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                  d{analysis?.depth}
+                <span className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)', flexShrink: 0 }}>
+                  {analyzing && targetAnalysisDepth
+                    ? `d${streamingDepth || analysis?.depth || '…'}/${targetAnalysisDepth}`
+                    : `d${analysis?.depth}`}
                 </span>
                 <button
                   type="button"
                   className="hyperion-pv-btn tabular"
-                  title="Play top Hyperion suggestion"
+                  title="Play top Hyperion move"
                   onClick={() => {
                     const first = primaryEvalLine.pvUci[0];
                     if (first) void playMoveInput(first, false);
@@ -820,28 +962,40 @@ export function StudioView({
                   {primaryEvalLine.pvSan.slice(0, 4).join(' ')}
                 </button>
               </>
+            ) : analyzing ? (
+              <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                Hyperion thinking{targetAnalysisDepth ? ` to d${targetAnalysisDepth}` : ''}…
+              </span>
             ) : (
               <HyperionBadge version={health?.hyperion.version ?? 'Hyperion'} compact />
             )}
           </div>
 
           <div style={{ display: 'inline-flex', gap: 6, flexShrink: 0 }}>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={analyzing}
-              onClick={() => void runHyperion('quick')}
-            >
-              {analyzing ? '…' : 'Quick'}
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={analyzing}
-              onClick={() => void runHyperion('deep')}
-            >
-              Deep
-            </button>
+            {analyzing ? (
+              <button type="button" className="btn btn-sm" onClick={stopHyperion}>
+                <Square size={11} />
+                Stop
+              </button>
+            ) : !analysis ? (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => void runHyperion(getInitialTargetDepth(entitlement))}
+              >
+                Analyze
+              </button>
+            ) : nextDepthStep ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => handleNextStepClick(nextDepthStep)}
+              >
+                {formatStepButtonLabel(nextDepthStep)}
+              </button>
+            ) : (
+              <span className="badge badge-sage tabular">Max d{analysis.depth}</span>
+            )}
           </div>
         </div>
 
@@ -1111,7 +1265,7 @@ export function StudioView({
                   <HyperionBadge version={health?.hyperion.version ?? 'Hyperion'} />
                   {entitlement && !entitlement.isPro && (
                     <span>
-                      {entitlement.quickAnalysesRemainingToday ?? 0} quick left ·{' '}
+                      Free depth 20 ({entitlement.quickAnalysesRemainingToday ?? 0} left) ·{' '}
                       {entitlement.creditsBalance} credits
                     </span>
                   )}
@@ -1135,23 +1289,54 @@ export function StudioView({
                 </label>
               </div>
 
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={analyzing}
-                  onClick={() => void runHyperion('quick')}
-                >
-                  {analyzing ? 'Analyzing…' : 'Quick Analysis'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={analyzing}
-                  onClick={() => void runHyperion('deep')}
-                >
-                  Deep Analysis
-                </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                {analyzing ? (
+                  <>
+                    <button type="button" className="btn btn-sm" onClick={stopHyperion}>
+                      <Square size={12} />
+                      Stop
+                    </button>
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        fontSize: 12,
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <span className="live-pulse-dot" />
+                      Searching depth {streamingDepth || '…'}
+                      {targetAnalysisDepth ? ` / ${targetAnalysisDepth}` : ''}
+                    </span>
+                  </>
+                ) : !analysis ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => void runHyperion(getInitialTargetDepth(entitlement))}
+                  >
+                    Analyze (Depth {getInitialTargetDepth(entitlement)})
+                  </button>
+                ) : nextDepthStep ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => handleNextStepClick(nextDepthStep)}
+                  >
+                    {nextDepthStep.tier === 'pro' && nextDepthStep.requiresUpgrade
+                      ? `Go Deeper · Depth ${nextDepthStep.targetDepth} (Pro)`
+                      : nextDepthStep.tier === 'ultra' && nextDepthStep.requiresUpgrade
+                        ? `Ultra-Deep · Depth ${nextDepthStep.targetDepth} (Get Credits)`
+                        : nextDepthStep.costsCredit
+                          ? `Go Deeper · Depth ${nextDepthStep.targetDepth} (1 credit)`
+                          : `+ Go Deeper · Depth ${nextDepthStep.targetDepth}`}
+                  </button>
+                ) : (
+                  <span className="badge badge-sage tabular">
+                    Maximum Depth Reached ({analysis.depth})
+                  </span>
+                )}
               </div>
 
               {analysis ? (
@@ -1240,7 +1425,7 @@ export function StudioView({
                     fontSize: 13,
                   }}
                 >
-                  Run Quick or Deep analysis on this position with Hyperion.
+                  Click Analyze to evaluate this position with Hyperion, then step deeper on demand.
                 </div>
               )}
             </div>

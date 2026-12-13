@@ -20,8 +20,30 @@ export class HttpError extends Error {
   }
 }
 
-export type ThemePref = 'dark' | 'light' | 'system';
-export type BoardPreset = 'walnut' | 'slate' | 'olive';
+export const VALID_THEME_PREFS = [
+  'dark',
+  'midnight',
+  'forest',
+  'espresso',
+  'light',
+  'nordic',
+  'system',
+] as const;
+export type ThemePref = (typeof VALID_THEME_PREFS)[number];
+
+export const VALID_BOARD_PRESETS = [
+  'walnut',
+  'slate',
+  'olive',
+  'tournament',
+  'midnight',
+  'mahogany',
+  'marble',
+] as const;
+export type BoardPreset = (typeof VALID_BOARD_PRESETS)[number];
+
+export const VALID_PIECE_STYLES = ['classic', 'neo', 'merida', 'mono'] as const;
+export type PieceStyle = (typeof VALID_PIECE_STYLES)[number];
 
 export interface UserRow {
   id: string;
@@ -33,6 +55,7 @@ export interface UserRow {
   avatar_url?: string | null;
   theme_pref?: ThemePref;
   board_preset?: BoardPreset;
+  piece_style?: PieceStyle;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -47,6 +70,7 @@ export interface PublicUser {
   avatarUrl: string | null;
   themePref: ThemePref;
   boardPreset: BoardPreset;
+  pieceStyle: PieceStyle;
   createdAt: string;
 }
 
@@ -71,9 +95,17 @@ export function parseJsonField<T>(value: T | string | null | undefined, fallback
 
 export function toPublicUser(row: UserRow): PublicUser {
   const themePref: ThemePref =
-    row.theme_pref === 'light' || row.theme_pref === 'system' ? row.theme_pref : 'dark';
+    row.theme_pref && (VALID_THEME_PREFS as readonly string[]).includes(row.theme_pref)
+      ? row.theme_pref
+      : 'dark';
   const boardPreset: BoardPreset =
-    row.board_preset === 'slate' || row.board_preset === 'olive' ? row.board_preset : 'walnut';
+    row.board_preset && (VALID_BOARD_PRESETS as readonly string[]).includes(row.board_preset)
+      ? row.board_preset
+      : 'walnut';
+  const pieceStyle: PieceStyle =
+    row.piece_style && (VALID_PIECE_STYLES as readonly string[]).includes(row.piece_style)
+      ? row.piece_style
+      : 'classic';
 
   return {
     id: row.id,
@@ -85,6 +117,7 @@ export function toPublicUser(row: UserRow): PublicUser {
     avatarUrl: row.avatar_url ?? null,
     themePref,
     boardPreset,
+    pieceStyle,
     createdAt: toIso(row.created_at) ?? new Date().toISOString(),
   };
 }
@@ -139,6 +172,8 @@ export interface HyperionEngine {
     depth: number;
     multipv: number;
     movetimeMs?: number;
+    onProgress?: (partial: EngineAnalysisResult) => void;
+    signal?: AbortSignal;
   }): Promise<EngineAnalysisResult>;
   getStatus(): HyperionPoolStatus;
   shutdown(): Promise<void>;

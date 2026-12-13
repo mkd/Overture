@@ -12,9 +12,24 @@ import type {
   SrsRating,
 } from '@overture/core';
 
-export type ThemePref = 'dark' | 'light' | 'system';
+export type ThemePref =
+  | 'dark'
+  | 'midnight'
+  | 'forest'
+  | 'espresso'
+  | 'light'
+  | 'nordic'
+  | 'system';
 export type ThemeMode = ThemePref;
-export type BoardPreset = 'walnut' | 'slate' | 'olive';
+export type BoardPreset =
+  | 'walnut'
+  | 'slate'
+  | 'olive'
+  | 'tournament'
+  | 'midnight'
+  | 'mahogany'
+  | 'marble';
+export type PieceStyle = 'classic' | 'neo' | 'merida' | 'mono';
 export type AppView = 'home' | 'studio' | 'drill';
 
 export interface PublicUser {
@@ -27,6 +42,7 @@ export interface PublicUser {
   avatarUrl: string | null;
   themePref: ThemePref;
   boardPreset: BoardPreset;
+  pieceStyle: PieceStyle;
   createdAt: string;
 }
 
@@ -44,6 +60,7 @@ export interface EffectiveEntitlement {
     dailyQuickAnalyses: number | null;
     quickMaxDepth: number;
     deepMaxDepth: number;
+    ultraMaxDepth?: number;
     deepMaxMultiPv: number;
   };
   quickAnalysesUsedToday: number;
@@ -177,8 +194,10 @@ export interface EngineAnalysisLine {
 export interface HyperionAnalysisResponse {
   canonicalFen: string;
   engineVersion: string;
-  mode: 'quick' | 'deep';
+  mode: 'quick' | 'deep' | 'ultra';
   depth: number;
+  requestedDepth?: number;
+  cappedByTime?: boolean;
   multipv: number;
   bestMoveUci: string | null;
   bestMoveSan: string | null;

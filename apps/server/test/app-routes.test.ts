@@ -9,6 +9,9 @@ import type { DbClient, DbQueryResult } from '../src/db/client';
 function createMockContext(options?: {
   dbUp?: boolean;
   cachedRow?: Record<string, unknown> | null;
+  role?: 'user' | 'admin';
+  hasProSub?: boolean;
+  creditsBalance?: number;
 }) {
   const config = loadConfig({
     NODE_ENV: 'test',
@@ -22,14 +25,18 @@ function createMockContext(options?: {
     email: 'player@overture.test',
     password_hash: null,
     display_name: 'Club Player',
-    role: 'user',
+    role: options?.role ?? 'user',
     preferred_session_minutes: 10,
+    theme_pref: 'dark',
+    board_preset: 'walnut',
+    piece_style: 'classic',
     created_at: '2026-12-12T00:00:00.000Z',
     updated_at: '2026-12-12T00:00:00.000Z',
   });
 
   let analyzeCalls = 0;
   let quickUsageCount = 0;
+  let creditsBalance = options?.creditsBalance ?? 0;
 
   const db: DbClient = {
     async query<T>(sql: string, params: readonly unknown[] = []): Promise<DbQueryResult<T>> {
@@ -38,15 +45,58 @@ function createMockContext(options?: {
         users.delete(id);
         return { rows: [], rowCount: 1 };
       }
+      if (sql.trimStart().startsWith('UPDATE users') && sql.includes('piece_style')) {
+        const id = String(params[5]);
+        const existing = users.get(id);
+        if (!existing) return { rows: [], rowCount: 0 };
+        const updated: UserRow = {
+          ...existing,
+          display_name: (params[0] as string | null) ?? existing.display_name,
+          preferred_session_minutes:
+            (params[1] as 5 | 10 | 15 | null) ?? existing.preferred_session_minutes,
+          theme_pref: (params[2] as UserRow['theme_pref'] | null) ?? existing.theme_pref,
+          board_preset: (params[3] as UserRow['board_preset'] | null) ?? existing.board_preset,
+          piece_style: (params[4] as UserRow['piece_style'] | null) ?? existing.piece_style,
+        };
+        users.set(id, updated);
+        return { rows: [updated as T], rowCount: 1 };
+      }
       if (sql.trimStart().startsWith('SELECT') && sql.includes('FROM users') && sql.includes('WHERE id = $1')) {
         const user = users.get(String(params[0]));
         return { rows: user ? ([user] as T[]) : [], rowCount: user ? 1 : 0 };
       }
       if (sql.includes('FROM entitlements')) {
+        if (options?.hasProSub) {
+          return {
+            rows: [
+              {
+                id: 'ent-pro-1',
+                user_id: '11111111-1111-4111-8111-111111111111',
+                tier: 'pro',
+                source: 'stripe',
+                status: 'active',
+                current_period_end: '2028-01-01T00:00:00.000Z',
+                external_customer_id: 'cus_1',
+                external_subscription_id: 'sub_1',
+              } as T,
+            ],
+            rowCount: 1,
+          };
+        }
         return { rows: [], rowCount: 0 };
       }
       if (sql.includes('FROM credit_ledger')) {
-        return { rows: [{ balance: 0 } as T], rowCount: 1 };
+        return { rows: [{ balance: creditsBalance } as T], rowCount: 1 };
+      }
+      if (sql.includes('INSERT INTO credit_ledger')) {
+        const delta =
+          params.length >= 2 && typeof params[1] === 'number'
+            ? params[1]
+            : sql.includes(', -1,')
+              ? -1
+              : 1;
+        creditsBalance += delta;
+        return { rows: [], rowCount: 1 };
       }
       if (sql.includes('FROM daily_analysis_usage') && sql.startsWith('SELECT')) {
         return { rows: [{ quick_uncached_count: quickUsageCount } as T], rowCount: 1 };
@@ -81,10 +131,10 @@ function createMockContext(options?: {
     },
     async analyze(params): Promise<EngineAnalysisResult> {
       analyzeCalls++;
-      return {
+      const partial: EngineAnalysisResult = {
         canonicalFen: params.canonicalFen,
         engineVersion: 'Hyperion 1.4',
-        depth: params.depth,
+        depth: Math.max(8, params.depth - 4),
         multipv: params.multipv,
         bestMoveUci: 'e2e4',
         bestMoveSan: 'e4',
@@ -92,8 +142,8 @@ function createMockContext(options?: {
         lines: [
           {
             multipv: 1,
-            depth: params.depth,
-            seldepth: params.depth + 2,
+            depth: Math.max(8, params.depth - 4),
+            seldepth: params.depth,
             scoreWhiteCp: 29,
             scoreWhiteMate: null,
             scoreSideCp: 29,
@@ -107,6 +157,12 @@ function createMockContext(options?: {
             pvSan: ['e4', 'e5'],
           },
         ],
+      };
+      params.onProgress?.(partial);
+      return {
+        ...partial,
+        depth: params.depth,
+        lines: partial.lines.map(l => ({ ...l, depth: params.depth })),
       };
     },
     getStatus() {
@@ -127,7 +183,7 @@ function createMockContext(options?: {
     {
       sub: '11111111-1111-4111-8111-111111111111',
       email: 'player@overture.test',
-      role: 'user',
+      role: options?.role ?? 'user',
     },
     config.jwtSecret,
     900
@@ -323,5 +379,97 @@ describe('Overture Hono HTTP routes', () => {
       body: JSON.stringify({ dataUrl: 'data:image/png;base64,SGVsbG8gd29ybGQhSGVsbG8gd29ybGQh' }),
     });
     expect(fakePngRes.status).toBe(400);
+  });
+
+  test('enforces depth 20 Free, 22-40 Pro, >40 credit microtransactions, SSE stream, and piece styles', async () => {
+    // Free user: depth 20 ok, depth 22 rejected without credits
+    const freeCtx = createMockContext({ creditsBalance: 0 });
+    const d20Res = await freeCtx.app.request('/api/v1/analysis/hyperion', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${freeCtx.token}`,
+      },
+      body: JSON.stringify({ fen: START_CANONICAL_FEN, depth: 20 }),
+    });
+    expect(d20Res.status).toBe(200);
+
+    const d22FreeRes = await freeCtx.app.request('/api/v1/analysis/hyperion', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${freeCtx.token}`,
+      },
+      body: JSON.stringify({ fen: START_CANONICAL_FEN, depth: 22 }),
+    });
+    expect(d22FreeRes.status).toBe(402);
+
+    // Pro user: depth 35 ok, depth 44 requires credit (1 credit deducted)
+    const proCtx = createMockContext({ hasProSub: true, creditsBalance: 1 });
+    const d35Res = await proCtx.app.request('/api/v1/analysis/hyperion', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${proCtx.token}`,
+      },
+      body: JSON.stringify({ fen: START_CANONICAL_FEN, depth: 35 }),
+    });
+    expect(d35Res.status).toBe(200);
+
+    const d44First = await proCtx.app.request('/api/v1/analysis/hyperion', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${proCtx.token}`,
+      },
+      body: JSON.stringify({ fen: START_CANONICAL_FEN, depth: 44 }),
+    });
+    expect(d44First.status).toBe(200);
+    expect(((await d44First.json()) as { creditConsumed: boolean }).creditConsumed).toBe(true);
+
+    const d44Second = await proCtx.app.request('/api/v1/analysis/hyperion', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${proCtx.token}`,
+      },
+      body: JSON.stringify({ fen: START_CANONICAL_FEN, depth: 44 }),
+    });
+    expect(d44Second.status).toBe(402);
+
+    // Lifetime admin: depth 48 ok with 0 credits, plus SSE progress/result stream & pieceStyle patch
+    const adminCtx = createMockContext({ role: 'admin', creditsBalance: 0 });
+    const streamRes = await adminCtx.app.request('/api/v1/analysis/hyperion/stream', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminCtx.token}`,
+      },
+      body: JSON.stringify({ fen: START_CANONICAL_FEN, depth: 48 }),
+    });
+    expect(streamRes.status).toBe(200);
+    const sseBody = await streamRes.text();
+    expect(sseBody).toContain('event: progress');
+    expect(sseBody).toContain('event: result');
+
+    const patchRes = await adminCtx.app.request('/api/v1/account', {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminCtx.token}`,
+      },
+      body: JSON.stringify({
+        themePref: 'midnight',
+        boardPreset: 'tournament',
+        pieceStyle: 'neo',
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patchJson = (await patchRes.json()) as {
+      user: { themePref: string; boardPreset: string; pieceStyle: string };
+    };
+    expect(patchJson.user.themePref).toBe('midnight');
+    expect(patchJson.user.boardPreset).toBe('tournament');
+    expect(patchJson.user.pieceStyle).toBe('neo');
   });
 });

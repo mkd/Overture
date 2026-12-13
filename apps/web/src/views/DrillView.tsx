@@ -1,21 +1,40 @@
 import {
+  START_CANONICAL_FEN,
   applyMove,
   evaluateDrillAttempt,
   type CanonicalFen,
   type DrillSequence,
   type SessionDurationMinutes,
+  type Side,
 } from '@overture/core';
-import { CheckCircle2, HelpCircle, Play, Plus, RotateCcw } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Flame,
+  HelpCircle,
+  Play,
+  Plus,
+  RotateCcw,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chessboard } from '../components/board/Chessboard';
 import { ApiError, api } from '../lib/api';
 import { REPERTOIRE_STARTERS, importStarterRepertoire } from '../lib/starters';
-import type { BoardOverlayArrow, BoardPreset, RepertoireSummary } from '../lib/types';
+import type {
+  BoardOverlayArrow,
+  BoardPreset,
+  PieceStyle,
+  RepertoireDetailResponse,
+  RepertoireSummary,
+} from '../lib/types';
 
 interface DrillViewProps {
   repertoires: RepertoireSummary[];
   boardPreset: BoardPreset;
+  pieceStyle: PieceStyle;
   defaultDuration: SessionDurationMinutes;
+  dailyStreakDays: number;
   initialTarget: {
     repertoireId?: string;
     chapterId?: string;
@@ -42,10 +61,57 @@ function formatDays(days: number): string {
   return `${Math.round(days)} days`;
 }
 
+function MasteryRing({ pct }: { pct: number }) {
+  const r = 13;
+  const circ = 2 * Math.PI * r;
+  const clamped = Math.max(0, Math.min(100, pct));
+  const offset = circ * (1 - clamped / 100);
+
+  return (
+    <span className="mastery-ring" aria-label={`${clamped}% mastered`}>
+      <svg width="34" height="34" viewBox="0 0 34 34" style={{ transform: 'rotate(-90deg)' }}>
+        <circle
+          cx="17"
+          cy="17"
+          r={r}
+          fill="none"
+          stroke="var(--border-strong)"
+          strokeWidth="2.8"
+        />
+        <circle
+          cx="17"
+          cy="17"
+          r={r}
+          fill="none"
+          stroke={clamped >= 90 ? 'var(--sage)' : 'var(--accent)'}
+          strokeWidth="2.8"
+          strokeLinecap="round"
+          strokeDasharray={circ}
+          strokeDashoffset={offset}
+        />
+      </svg>
+      <span className="mastery-ring-text tabular">{clamped}%</span>
+    </span>
+  );
+}
+
+const SPARKLE_POSITIONS = [
+  { top: '6%', left: '12%', delay: '0s' },
+  { top: '14%', left: '84%', delay: '0.4s' },
+  { top: '34%', left: '4%', delay: '0.8s' },
+  { top: '40%', left: '94%', delay: '1.1s' },
+  { top: '76%', left: '8%', delay: '0.3s' },
+  { top: '82%', left: '88%', delay: '0.9s' },
+  { top: '4%', left: '50%', delay: '1.4s' },
+  { top: '92%', left: '48%', delay: '0.6s' },
+] as const;
+
 export function DrillView({
   repertoires,
   boardPreset,
+  pieceStyle,
   defaultDuration,
+  dailyStreakDays,
   initialTarget,
   onFinishedSession,
   onOpenBoard,
@@ -54,7 +120,18 @@ export function DrillView({
   onOpenBilling,
   onToast,
 }: DrillViewProps) {
-  const [selectedRepId, setSelectedRepId] = useState<string>(initialTarget?.repertoireId ?? '');
+  const [selectedRepId, setSelectedRepId] = useState<string>(
+    initialTarget?.repertoireId ?? repertoires[0]?.id ?? ''
+  );
+  const [selectedChapterId, setSelectedChapterId] = useState<string | null>(
+    initialTarget?.chapterId ?? null
+  );
+  const [sideFilter, setSideFilter] = useState<'all' | Side>('all');
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() =>
+    repertoires[0]?.id ? new Set([repertoires[0].id]) : new Set()
+  );
+  const [detailsCache, setDetailsCache] = useState<Record<string, RepertoireDetailResponse>>({});
+
   const [durationMinutes, setDurationMinutes] = useState<SessionDurationMinutes>(
     initialTarget?.durationMinutes ?? defaultDuration
   );
@@ -71,6 +148,10 @@ export function DrillView({
   const [animating, setAnimating] = useState(false);
   const [usedHint, setUsedHint] = useState(false);
   const [hintArrow, setHintArrow] = useState<BoardOverlayArrow | null>(null);
+  const [lineCompleteSquare, setLineCompleteSquare] = useState<string | null>(null);
+  const [lineCompleteBanner, setLineCompleteBanner] = useState(false);
+  const [shakeSquare, setShakeSquare] = useState<string | null>(null);
+
   const [feedback, setFeedback] = useState<{
     tone: 'sage' | 'brass' | 'crimson';
     title: string;
@@ -96,15 +177,121 @@ export function DrillView({
     [repertoires]
   );
 
+  const totalDue = useMemo(
+    () => repertoires.reduce((sum, r) => sum + r.metrics.movesDue, 0),
+    [repertoires]
+  );
+
   const starterOptions = useMemo(
     () => REPERTOIRE_STARTERS.filter(s => s.id !== 'empty').slice(0, 3),
     []
   );
 
+  const filteredRepertoires = useMemo(
+    () =>
+      sideFilter === 'all'
+        ? repertoires
+        : repertoires.filter(r => r.side === sideFilter),
+    [repertoires, sideFilter]
+  );
+
+  const ensureDetailLoaded = useCallback(
+    async (repId: string) => {
+      if (!repId || detailsCache[repId]) return;
+      try {
+        const res = await api.getRepertoire(repId);
+        setDetailsCache(prev => ({ ...prev, [repId]: res }));
+      } catch {
+        // ignore preview fetch error
+      }
+    },
+    [detailsCache]
+  );
+
+  // Sync default preview selection when repertoires load or filter changes
+  useEffect(() => {
+    const active = filteredRepertoires.find(r => r.id === selectedRepId) ?? filteredRepertoires[0];
+    if (active) {
+      if (active.id !== selectedRepId) {
+        setSelectedRepId(active.id);
+        setSelectedChapterId(null);
+      }
+      void ensureDetailLoaded(active.id);
+    }
+  }, [filteredRepertoires, selectedRepId, ensureDetailLoaded]);
+
+  const previewTarget = useMemo(() => {
+    const rep =
+      filteredRepertoires.find(r => r.id === selectedRepId) ??
+      filteredRepertoires[0] ??
+      repertoires[0] ??
+      null;
+    if (!rep) {
+      return {
+        fen: START_CANONICAL_FEN,
+        orientation: 'white' as Side,
+        label: 'Opening Preview',
+        lastMove: null as { from: string; to: string } | null,
+      };
+    }
+
+    const detail = detailsCache[rep.id];
+    if (!detail) {
+      return {
+        fen: rep.startFen,
+        orientation: rep.side,
+        label: rep.name,
+        lastMove: null,
+      };
+    }
+
+    if (selectedChapterId) {
+      const ch = detail.chapters.find(c => c.id === selectedChapterId);
+      if (ch) {
+        const lastUci = ch.entryMovesUci[ch.entryMovesUci.length - 1];
+        return {
+          fen: ch.entryFen,
+          orientation: rep.side,
+          label: `${rep.name} · ${ch.name}`,
+          lastMove: lastUci ? { from: lastUci.slice(0, 2), to: lastUci.slice(2, 4) } : null,
+        };
+      }
+    }
+
+    if (detail.chapters[0]) {
+      const ch = detail.chapters[0];
+      const lastUci = ch.entryMovesUci[ch.entryMovesUci.length - 1];
+      return {
+        fen: ch.entryFen,
+        orientation: rep.side,
+        label: `${rep.name} · ${ch.name}`,
+        lastMove: lastUci ? { from: lastUci.slice(0, 2), to: lastUci.slice(2, 4) } : null,
+      };
+    }
+
+    // Preview the first player move or opening ply if no chapters are bookmarked
+    const firstMove = detail.moves[0];
+    if (firstMove) {
+      return {
+        fen: firstMove.toFen,
+        orientation: rep.side,
+        label: rep.name,
+        lastMove: { from: firstMove.uci.slice(0, 2), to: firstMove.uci.slice(2, 4) },
+      };
+    }
+
+    return {
+      fen: detail.repertoire.startFen,
+      orientation: rep.side,
+      label: rep.name,
+      lastMove: null,
+    };
+  }, [filteredRepertoires, repertoires, selectedRepId, selectedChapterId, detailsCache]);
+
   const startSession = useCallback(
     async (opts?: { repId?: string; chapterId?: string; mins?: SessionDurationMinutes }) => {
       const mins = opts?.mins ?? durationMinutes;
-      const repId = opts?.repId ?? selectedRepId;
+      const repId = opts?.repId !== undefined ? opts.repId : selectedRepId;
       setLoading(true);
       try {
         const res = await api.createDrillSession({
@@ -126,6 +313,8 @@ export function DrillView({
         });
         setFeedback(null);
         setHintArrow(null);
+        setLineCompleteSquare(null);
+        setLineCompleteBanner(false);
         setUsedHint(false);
       } catch (err) {
         onToast(err instanceof Error ? err.message : 'Could not start practice session.', 'crimson');
@@ -158,7 +347,7 @@ export function DrillView({
     }
   };
 
-  // Auto-start if user clicked Practice from Build or Repertoires
+  // Auto-start if launched directly with initialTarget (e.g., Practice button on Build or Repertoires)
   useEffect(() => {
     if (initialTarget && !autoLaunchDoneRef.current) {
       autoLaunchDoneRef.current = true;
@@ -182,7 +371,7 @@ export function DrillView({
   const currentSeq = sequences?.[seqIndex] ?? null;
   const currentStep = currentSeq?.steps[stepIndex] ?? null;
 
-  // Animate lead-in moves or opponent reply before each step
+  // Animate lead-in moves or opponent reply smoothly using Chessboard's piece glide
   useEffect(() => {
     if (!currentSeq || !currentStep || summary.done) return;
 
@@ -191,6 +380,8 @@ export function DrillView({
 
     setFeedback(null);
     setHintArrow(null);
+    setLineCompleteSquare(null);
+    setLineCompleteBanner(false);
     setUsedHint(false);
 
     if (stepIndex === 0) {
@@ -214,7 +405,7 @@ export function DrillView({
             setAnimating(false);
             stepStartRef.current = Date.now();
           }
-        }, (idx + 1) * 270);
+        }, (idx + 1) * 340);
         timers.push(t);
       });
     } else if (currentStep.opponentReplyBefore) {
@@ -226,7 +417,7 @@ export function DrillView({
         setLastMove({ from: opp.uci.slice(0, 2), to: opp.uci.slice(2, 4) });
         setAnimating(false);
         stepStartRef.current = Date.now();
-      }, 280);
+      }, 320);
       timers.push(t);
     } else {
       setBoardFen(currentStep.fromFen);
@@ -282,17 +473,20 @@ export function DrillView({
 
     if (verdict === 'wrong') {
       setSummary(prev => ({ ...prev, mistakes: prev.mistakes + 1 }));
-      const targetArrow: BoardOverlayArrow = {
+      const destSq = played.uci.slice(2, 4);
+      setShakeSquare(destSq);
+      setTimeout(() => setShakeSquare(null), 300);
+
+      setHintArrow({
         from: currentStep.targetUci.slice(0, 2),
         to: currentStep.targetUci.slice(2, 4),
         color: 'brass',
-      };
-      setHintArrow(targetArrow);
+      });
       setFeedback({
         tone: 'crimson',
         title: `Not ${played.san} — the move is ${currentStep.targetSan}`,
         detail: "We'll practice this move again shortly.",
-        square: played.uci.slice(2, 4),
+        square: destSq,
         awaitContinue: true,
       });
 
@@ -328,9 +522,17 @@ export function DrillView({
     }
 
     // Correct!
+    const destSq = played.uci.slice(2, 4);
+    const isFinalStep = stepIndex + 1 >= currentSeq.steps.length;
+
     setBoardFen(played.toFen);
-    setLastMove({ from: played.uci.slice(0, 2), to: played.uci.slice(2, 4) });
+    setLastMove({ from: played.uci.slice(0, 2), to: destSq });
     setHintArrow(null);
+    if (isFinalStep) {
+      setLineCompleteSquare(destSq);
+      setLineCompleteBanner(true);
+    }
+
     setSummary(prev => ({
       ...prev,
       completed: prev.completed + 1,
@@ -349,20 +551,20 @@ export function DrillView({
         tone: 'sage',
         title: `${played.san} · Correct`,
         detail: `Next review: ${formatDays(reviewed.scheduledDays)}`,
-        square: played.uci.slice(2, 4),
+        square: destSq,
       });
     } catch {
       setFeedback({
         tone: 'sage',
         title: `${played.san} · Correct`,
-        square: played.uci.slice(2, 4),
+        square: destSq,
       });
     }
 
     const activeSeqs = sequences;
     setTimeout(() => {
       advancePointer(activeSeqs);
-    }, 520);
+    }, isFinalStep ? 850 : 520);
   };
 
   const totalStepsCount = useMemo(
@@ -377,6 +579,8 @@ export function DrillView({
     }
     return count + stepIndex + 1;
   }, [sequences, seqIndex, stepIndex]);
+
+  const progressPct = totalStepsCount > 0 ? Math.min(100, (summary.completed / totalStepsCount) * 100) : 0;
 
   if (!sequences && totalMoves === 0) {
     return (
@@ -425,117 +629,349 @@ export function DrillView({
     );
   }
 
+  // Option B+ Pre-Practice Screen: Summary Top Bar + Live Preview Board + Opening Tree
   if (!sequences) {
     return (
-      <div className="card" style={{ maxWidth: 520, margin: '24px auto', padding: 28 }}>
-        <h1 className="home-title" style={{ fontSize: 32 }}>
-          Practice
-        </h1>
-        <p className="home-subtitle" style={{ marginBottom: 20 }}>
-          Test your opening memory with short timed drills.
-        </p>
+      <div>
+        <div className="card practice-top-bar">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <Flame size={17} color={totalDue > 0 ? 'var(--accent)' : 'var(--sage)'} />
+            <span style={{ fontWeight: 600, fontSize: 15 }}>
+              {totalDue > 0 ? `${totalDue} moves due today` : 'All caught up'}
+            </span>
+            <span style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
+              · {dailyStreakDays}d streak
+            </span>
+          </div>
 
-        <div className="auth-form">
-          <label className="field">
-            <span className="field-label">Opening</span>
-            <select
-              className="select"
-              value={selectedRepId}
-              onChange={e => setSelectedRepId(e.target.value)}
-            >
-              <option value="">All Openings</option>
-              {repertoires.map(rep => (
-                <option key={rep.id} value={rep.id}>
-                  {rep.name} ({rep.metrics.movesDue} due)
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <div className="field">
-            <span className="field-label">Duration</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <div className="preset-btn-group">
               {([5, 10, 15] as SessionDurationMinutes[]).map(mins => (
                 <button
                   key={mins}
                   type="button"
-                  className={`btn btn-pill ${durationMinutes === mins ? 'btn-primary' : ''}`}
+                  className={`btn btn-sm btn-pill ${durationMinutes === mins ? 'btn-primary' : ''}`}
                   onClick={() => setDurationMinutes(mins)}
                 >
-                  {mins} min
+                  {mins}m
                 </button>
               ))}
             </div>
-          </div>
 
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-            <input
-              type="checkbox"
-              checked={includeNew}
-              onChange={e => setIncludeNew(e.target.checked)}
-            />
-            Include new moves
-          </label>
-
-          <div style={{ display: 'flex', gap: 10, marginTop: 8 }}>
             <button
               type="button"
-              className="btn btn-primary"
-              disabled={loading}
-              onClick={() => void startSession()}
+              className={`btn btn-sm btn-pill ${includeNew ? 'btn-primary' : ''}`}
+              onClick={() => setIncludeNew(v => !v)}
+              title="Include moves you haven't practiced yet"
             >
-              <Play size={14} />
-              {loading ? 'Starting…' : 'Start Practice'}
+              {includeNew ? 'New: Included' : 'Due only'}
             </button>
-            <button type="button" className="btn" onClick={onExit}>
-              Back to Board
+
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={loading}
+              onClick={() => void startSession({ repId: '' })}
+            >
+              <Play size={13} />
+              {loading ? 'Starting…' : 'Practice All Due'}
             </button>
+          </div>
+        </div>
+
+        <div className="studio-layout">
+          <div className="board-column">
+            <div className="board-stage">
+              <Chessboard
+                fen={previewTarget.fen}
+                orientation={previewTarget.orientation}
+                preset={boardPreset}
+                pieceStyle={pieceStyle}
+                interactive={false}
+                lastMove={previewTarget.lastMove}
+              />
+            </div>
+
+            <div className="board-transport">
+              <div style={{ minWidth: 0 }}>
+                <div
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 500,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {previewTarget.label}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                  Playing {previewTarget.orientation === 'white' ? 'White' : 'Black'}
+                </div>
+              </div>
+
+              {selectedRepId && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary btn-pill"
+                  disabled={loading}
+                  onClick={() =>
+                    void startSession({
+                      repId: selectedRepId,
+                      chapterId: selectedChapterId ?? undefined,
+                    })
+                  }
+                >
+                  <Play size={12} />
+                  Practice This
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="study-rail">
+            <div className="study-header">
+              <span style={{ fontSize: 16, fontWeight: 600 }}>Opening Tree</span>
+
+              <div className="side-toggle" role="group" aria-label="Filter side">
+                {(['all', 'white', 'black'] as const).map(side => (
+                  <button
+                    key={side}
+                    type="button"
+                    className={`side-toggle-btn ${sideFilter === side ? 'active' : ''}`}
+                    onClick={() => setSideFilter(side)}
+                  >
+                    {side === 'white' ? '♔ White' : side === 'black' ? '♚ Black' : 'All'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="study-body">
+              {filteredRepertoires.length === 0 ? (
+                <div
+                  style={{
+                    padding: 16,
+                    borderRadius: 'var(--radius-md)',
+                    background: 'var(--surface-secondary)',
+                    color: 'var(--text-secondary)',
+                    fontSize: 13,
+                  }}
+                >
+                  No {sideFilter} repertoires yet. Switch to All or create one on the board.
+                </div>
+              ) : (
+                <div className="move-list">
+                  {filteredRepertoires.map(rep => {
+                    const isSelected = selectedRepId === rep.id;
+                    const isExpanded = expandedIds.has(rep.id);
+                    const pct =
+                      rep.metrics.totalPlayerMoves > 0
+                        ? Math.round(
+                            (rep.metrics.positionsMastered / rep.metrics.totalPlayerMoves) * 100
+                          )
+                        : 0;
+                    const repDetail = detailsCache[rep.id];
+
+                    return (
+                      <div
+                        key={rep.id}
+                        className={`practice-tree-item ${isSelected ? 'selected' : ''}`}
+                      >
+                        <div className="practice-tree-row">
+                          <button
+                            type="button"
+                            className="practice-tree-main"
+                            onClick={() => {
+                              setSelectedRepId(rep.id);
+                              setSelectedChapterId(null);
+                              setExpandedIds(prev => {
+                                const next = new Set(prev);
+                                if (next.has(rep.id)) next.delete(rep.id);
+                                else next.add(rep.id);
+                                return next;
+                              });
+                              void ensureDetailLoaded(rep.id);
+                            }}
+                          >
+                            {isExpanded ? (
+                              <ChevronDown size={15} color="var(--text-secondary)" />
+                            ) : (
+                              <ChevronRight size={15} color="var(--text-secondary)" />
+                            )}
+                            <MasteryRing pct={pct} />
+                            <div style={{ minWidth: 0 }}>
+                              <div
+                                style={{
+                                  fontWeight: 600,
+                                  fontSize: 13,
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {rep.name}
+                              </div>
+                              <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                                {rep.side === 'white' ? 'White' : 'Black'} · {rep.moveCount} moves
+                              </div>
+                            </div>
+                          </button>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                            {rep.metrics.movesDue > 0 ? (
+                              <span className="badge badge-brass tabular">
+                                {rep.metrics.movesDue} due
+                              </span>
+                            ) : (
+                              <span className="badge badge-sage">
+                                <Check size={10} />
+                                Caught up
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={loading}
+                              onClick={() => void startSession({ repId: rep.id })}
+                            >
+                              Practice
+                            </button>
+                          </div>
+                        </div>
+
+                        {isExpanded && repDetail && repDetail.chapters.length > 0 && (
+                          <div className="practice-tree-children">
+                            {repDetail.chapters.map(ch => (
+                              <div key={ch.id} className="practice-branch-row">
+                                <button
+                                  type="button"
+                                  className="move-row-main"
+                                  onClick={() => {
+                                    setSelectedRepId(rep.id);
+                                    setSelectedChapterId(ch.id);
+                                  }}
+                                >
+                                  <span style={{ fontSize: 12, fontWeight: 500 }}>{ch.name}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  disabled={loading}
+                                  onClick={() =>
+                                    void startSession({ repId: rep.id, chapterId: ch.id })
+                                  }
+                                >
+                                  Practice
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={onOpenBoard}>
+                  Add or edit lines on the Board →
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
     );
   }
 
+  // Option C Upgraded Session Complete Card (Minimal Luxury, Zero Clutter)
   if (summary.done || !currentSeq || !currentStep) {
     const attempts = summary.completed + summary.mistakes;
     const accuracy = attempts > 0 ? Math.round((summary.clean / attempts) * 100) : 100;
+    const ringCircumference = 326.73;
+    const ringOffset = ringCircumference * (1 - accuracy / 100);
 
     return (
-      <div className="card" style={{ maxWidth: 520, margin: '28px auto', padding: 32, textAlign: 'center' }}>
-        <CheckCircle2 size={34} color="var(--sage)" style={{ marginBottom: 10 }} />
+      <div className="card completion-card">
+        <div className="completion-ring-wrap">
+          <div className="completion-sparkles" aria-hidden="true">
+            {SPARKLE_POSITIONS.map((pos, idx) => (
+              <span
+                key={idx}
+                style={{
+                  top: pos.top,
+                  left: pos.left,
+                  animationDelay: pos.delay,
+                }}
+              />
+            ))}
+          </div>
+
+          <svg className="completion-ring-svg" width="124" height="124" viewBox="0 0 124 124">
+            <circle
+              cx="62"
+              cy="62"
+              r="52"
+              fill="none"
+              stroke="var(--border-strong)"
+              strokeWidth="6"
+            />
+            <circle
+              className="completion-ring-arc"
+              cx="62"
+              cy="62"
+              r="52"
+              fill="none"
+              stroke={sequences.length === 0 ? 'var(--sage)' : 'var(--accent)'}
+              strokeWidth="6"
+              strokeLinecap="round"
+              strokeDasharray={ringCircumference}
+              strokeDashoffset={sequences.length === 0 ? 0 : ringOffset}
+            />
+          </svg>
+
+          <div className="completion-ring-label">
+            <span className="tabular" style={{ fontSize: 28, fontWeight: 600 }}>
+              {sequences.length === 0 ? '100%' : `${accuracy}%`}
+            </span>
+          </div>
+        </div>
+
         <h2 className="wordmark" style={{ fontSize: 34, margin: '0 0 6px' }}>
-          {sequences.length === 0 ? 'All Caught Up' : 'Practice Complete'}
+          {sequences.length === 0 ? 'All Caught Up' : 'Session Complete'}
         </h2>
-        <p style={{ color: 'var(--text-secondary)', margin: '0 0 22px' }}>
+        <p style={{ color: 'var(--text-secondary)', margin: '0 0 6px' }}>
           {sequences.length === 0
             ? 'No moves are due right now.'
-            : 'Great session — your review schedule is updated.'}
+            : `All ${summary.completed} due moves locked in.`}
         </p>
 
         {sequences.length > 0 && (
-          <div className="rep-stats-row" style={{ marginBottom: 22 }}>
-            <div>
+          <div className="completion-metrics-row">
+            <div className="completion-metric-pill">
               <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Reviewed</div>
-              <div className="tabular" style={{ fontSize: 18, fontWeight: 600 }}>
+              <div className="tabular" style={{ fontSize: 17, fontWeight: 600 }}>
                 {summary.completed}
               </div>
             </div>
-            <div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Accuracy</div>
-              <div className="tabular" style={{ fontSize: 18, fontWeight: 600 }}>
+            <div className="completion-metric-pill">
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Clean</div>
+              <div className="tabular" style={{ fontSize: 17, fontWeight: 600 }}>
                 {accuracy}%
               </div>
             </div>
-            <div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>To Retry</div>
-              <div className="tabular" style={{ fontSize: 18, fontWeight: 600 }}>
-                {summary.mistakes}
+            <div className="completion-metric-pill">
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Streak</div>
+              <div className="tabular" style={{ fontSize: 17, fontWeight: 600 }}>
+                {dailyStreakDays}d
               </div>
             </div>
           </div>
         )}
 
-        <div style={{ display: 'flex', justifyContent: 'center', gap: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'center', gap: 10, marginTop: 18 }}>
           <button type="button" className="btn btn-primary" onClick={() => void startSession()}>
             <RotateCcw size={14} />
             Practice Again
@@ -550,7 +986,7 @@ export function DrillView({
 
   return (
     <div>
-      <div className="card drill-banner">
+      <div className="card drill-banner" style={{ marginBottom: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <span className="badge badge-brass tabular">
             {completedStepOrdinal} / {totalStepsCount}
@@ -568,18 +1004,32 @@ export function DrillView({
         </div>
       </div>
 
+      <div className="practice-progress-track" aria-hidden="true">
+        <div className="practice-progress-fill" style={{ width: `${progressPct}%` }} />
+      </div>
+
       <div className="studio-layout">
-        <div className="board-column">
+        <div className="board-column" style={{ position: 'relative' }}>
+          {lineCompleteBanner && (
+            <div className="line-complete-pill">
+              <Check size={14} color="var(--sage)" />
+              Line Complete
+            </div>
+          )}
+
           <div className="board-stage">
             <Chessboard
               fen={boardFen || currentStep.fromFen}
               orientation={currentSeq.side}
               preset={boardPreset}
+              pieceStyle={pieceStyle}
               interactive={!animating && !feedback?.awaitContinue}
               lastMove={lastMove}
               feedbackSquare={
                 feedback?.square ? { square: feedback.square, tone: feedback.tone } : null
               }
+              lineCompleteSquare={lineCompleteSquare}
+              shakeSquare={shakeSquare}
               arrows={hintArrow ? [hintArrow] : []}
               onMove={m => void handleDrillMove(m)}
             />
