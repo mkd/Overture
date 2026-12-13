@@ -202,12 +202,19 @@ describe('Overture Hono HTTP routes', () => {
       ok: boolean;
       database: string;
       hyperion: { available: boolean; version: string };
-      features: { googleAuth: boolean; stripe: boolean; smtp: boolean };
+      features: { googleAuth: boolean; stripe: boolean; smtp: boolean; lichessToken?: boolean };
     };
     expect(bodyDirect.ok).toBe(true);
     expect(bodyDirect.database).toBe('ok');
     expect(bodyDirect.hyperion.version).toBe('Hyperion 1.4');
-    expect(bodyDirect.features).toEqual({ googleAuth: false, stripe: false, smtp: false });
+    expect(bodyDirect.features).toEqual({
+      googleAuth: false,
+      stripe: false,
+      smtp: false,
+      lichessToken: false,
+    });
+    expect(resDirect.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(resDirect.headers.get('X-Frame-Options')).toBe('DENY');
 
     const resPrefixed = await app.request('/overture/api/v1/health');
     expect(resPrefixed.status).toBe(200);

@@ -1,7 +1,9 @@
 import type { SessionDurationMinutes, Side } from '@overture/core';
 import {
   BookOpen,
+  Check,
   Download,
+  Pencil,
   Play,
   Plus,
   Trash2,
@@ -59,6 +61,9 @@ export function HomeView({
   const [importing, setImporting] = useState(false);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renaming, setRenaming] = useState(false);
 
   const totals = stats?.totals ?? {
     totalPlayerMoves: 0,
@@ -175,6 +180,23 @@ export function HomeView({
     }
   };
 
+  const handleRenameSubmit = async (e: FormEvent, id: string) => {
+    e.preventDefault();
+    const trimmed = renameDraft.trim();
+    if (!trimmed) return;
+    setRenaming(true);
+    try {
+      await api.renameRepertoire(id, trimmed);
+      setRenamingId(null);
+      await onRefresh();
+      onToast('Repertoire renamed.', 'sage');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Rename failed.', 'crimson');
+    } finally {
+      setRenaming(false);
+    }
+  };
+
   return (
     <div>
       <div className="home-header">
@@ -280,12 +302,74 @@ export function HomeView({
           {repertoires.map(rep => (
             <div key={rep.id} className="card rep-card">
               <div className="rep-card-top">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: 1 }}>
                   <span className={`rep-side-chip ${rep.side}`} title={`${rep.side} repertoire`}>
                     {rep.side === 'white' ? '♔' : '♚'}
                   </span>
-                  <div>
-                    <div style={{ fontSize: 16, fontWeight: 600 }}>{rep.name}</div>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    {renamingId === rep.id ? (
+                      <form
+                        onSubmit={e => void handleRenameSubmit(e, rep.id)}
+                        style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+                      >
+                        <input
+                          className="input"
+                          style={{ padding: '4px 8px', fontSize: 13 }}
+                          autoFocus
+                          maxLength={100}
+                          value={renameDraft}
+                          onChange={e => setRenameDraft(e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Escape') setRenamingId(null);
+                          }}
+                        />
+                        <button
+                          type="submit"
+                          className="icon-btn"
+                          style={{ width: 28, height: 28 }}
+                          title="Save name"
+                          disabled={renaming}
+                        >
+                          <Check size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ width: 28, height: 28 }}
+                          title="Cancel"
+                          onClick={() => setRenamingId(null)}
+                        >
+                          <X size={13} />
+                        </button>
+                      </form>
+                    ) : (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span
+                          style={{
+                            fontSize: 16,
+                            fontWeight: 600,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {rep.name}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ padding: '3px 5px' }}
+                          title="Rename repertoire"
+                          aria-label={`Rename ${rep.name}`}
+                          onClick={() => {
+                            setRenamingId(rep.id);
+                            setRenameDraft(rep.name);
+                          }}
+                        >
+                          <Pencil size={12} />
+                        </button>
+                      </div>
+                    )}
                     <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
                       {rep.side === 'white' ? 'White' : 'Black'} · {rep.chapterCount} chapters ·{' '}
                       <span className="tabular">{rep.moveCount}</span> moves

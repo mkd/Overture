@@ -7,10 +7,13 @@ import {
   LogOut,
   Monitor,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import { api, resolveAvatarUrl } from '../lib/api';
+import { isSoundEnabled, setSoundEnabled } from '../lib/sound';
 import type {
   BillingStatusResponse,
   BoardPreset,
@@ -135,6 +138,7 @@ export function SettingsModal({
   const [sessionMinutes, setSessionMinutes] = useState<SessionDurationMinutes>(
     user?.preferredSessionMinutes ?? 10
   );
+  const [soundOn, setSoundOn] = useState<boolean>(isSoundEnabled);
   const [deleteConfirm, setDeleteConfirm] = useState('');
   const [deleting, setDeleting] = useState(false);
   const [checkoutLoading, setCheckoutLoading] = useState<string | null>(null);
@@ -631,6 +635,34 @@ export function SettingsModal({
                 </div>
               </section>
             )}
+
+            <section className="field">
+              <span className="field-label">Board Audio</span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${soundOn ? 'btn-primary' : ''}`}
+                  onClick={() => {
+                    setSoundEnabled(true);
+                    setSoundOn(true);
+                  }}
+                >
+                  <Volume2 size={14} />
+                  Sounds On
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${!soundOn ? 'btn-primary' : ''}`}
+                  onClick={() => {
+                    setSoundEnabled(false);
+                    setSoundOn(false);
+                  }}
+                >
+                  <VolumeX size={14} />
+                  Muted
+                </button>
+              </div>
+            </section>
           </div>
         )}
 

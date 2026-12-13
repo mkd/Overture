@@ -7,9 +7,10 @@ interface CacheEntry {
   data: unknown;
 }
 
-const LICHESS_CACHE_TTL_MS = 15 * 60_000;
-const LICHESS_CACHE_MAX = 500;
+const LICHESS_CACHE_TTL_MS = 6 * 60 * 60_000;
+const LICHESS_CACHE_MAX = 4000;
 const explorerCache = new Map<string, CacheEntry>();
+const inflightExplorer = new Map<string, Promise<unknown>>();
 
 function cacheGet(key: string): unknown | null {
   const entry = explorerCache.get(key);
@@ -74,37 +75,53 @@ export function createLichessRoutes(ctx: ServerContext): Hono {
       });
     }
 
-    const headers: Record<string, string> = {
-      Accept: 'application/json',
-      'User-Agent': 'Overture/0.1 (https://cmc-growth.com/overture/)',
-    };
-    if (ctx.config.lichessApiToken) {
-      headers.Authorization = `Bearer ${ctx.config.lichessApiToken}`;
-    }
+    let pending = inflightExplorer.get(cacheKey);
+    if (!pending) {
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+        'User-Agent': 'Overture/0.1 (https://cmc-growth.com/overture/)',
+      };
+      if (ctx.config.lichessApiToken) {
+        headers.Authorization = `Bearer ${ctx.config.lichessApiToken}`;
+      }
 
-    let res: Response;
-    try {
-      res = await fetch(upstream.toString(), {
-        headers,
-        signal: AbortSignal.timeout(8000),
+      pending = (async () => {
+        let res: Response;
+        try {
+          res = await fetch(cacheKey, {
+            headers,
+            signal: AbortSignal.timeout(8000),
+          });
+        } catch {
+          throw new HttpError(502, 'Failed to reach Lichess Opening Explorer.', 'LICHESS_UNREACHABLE');
+        }
+
+        if (res.status === 429) {
+          throw new HttpError(
+            429,
+            'Lichess Opening Explorer rate limit reached.',
+            'LICHESS_RATE_LIMITED'
+          );
+        }
+        if (!res.ok) {
+          throw new HttpError(
+            502,
+            `Lichess Opening Explorer returned HTTP ${res.status}.`,
+            'LICHESS_UPSTREAM_ERROR'
+          );
+        }
+
+        const json = (await res.json()) as unknown;
+        cacheSet(cacheKey, json);
+        return json;
+      })().finally(() => {
+        inflightExplorer.delete(cacheKey);
       });
-    } catch {
-      throw new HttpError(502, 'Failed to reach Lichess Opening Explorer.', 'LICHESS_UNREACHABLE');
+
+      inflightExplorer.set(cacheKey, pending);
     }
 
-    if (res.status === 429) {
-      throw new HttpError(429, 'Lichess Opening Explorer rate limit reached.', 'LICHESS_RATE_LIMITED');
-    }
-    if (!res.ok) {
-      throw new HttpError(
-        502,
-        `Lichess Opening Explorer returned HTTP ${res.status}.`,
-        'LICHESS_UPSTREAM_ERROR'
-      );
-    }
-
-    const data = (await res.json()) as unknown;
-    cacheSet(cacheKey, data);
+    const data = await pending;
 
     return c.json({
       source,

@@ -20,6 +20,12 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chessboard } from '../components/board/Chessboard';
 import { ApiError, api } from '../lib/api';
+import {
+  playErrorSound,
+  playLineCompleteSound,
+  playMoveSound,
+  playSessionCompleteSound,
+} from '../lib/sound';
 import { REPERTOIRE_STARTERS, importStarterRepertoire } from '../lib/starters';
 import type {
   BoardOverlayArrow,
@@ -401,6 +407,7 @@ export function DrillView({
           if (cancelled) return;
           setBoardFen(move.toFen);
           setLastMove({ from: move.uci.slice(0, 2), to: move.uci.slice(2, 4) });
+          playMoveSound(move.san);
           if (idx === currentSeq.leadInMoves.length - 1) {
             setAnimating(false);
             stepStartRef.current = Date.now();
@@ -415,6 +422,7 @@ export function DrillView({
         if (cancelled) return;
         setBoardFen(opp.toFen);
         setLastMove({ from: opp.uci.slice(0, 2), to: opp.uci.slice(2, 4) });
+        playMoveSound(opp.san);
         setAnimating(false);
         stepStartRef.current = Date.now();
       }, 320);
@@ -441,6 +449,9 @@ export function DrillView({
         setStepIndex(0);
       } else {
         setSummary(prev => ({ ...prev, done: true }));
+        if (seqs.length > 0) {
+          playSessionCompleteSound();
+        }
         void onFinishedSession();
       }
     },
@@ -472,6 +483,7 @@ export function DrillView({
     }
 
     if (verdict === 'wrong') {
+      playErrorSound();
       setSummary(prev => ({ ...prev, mistakes: prev.mistakes + 1 }));
       const destSq = played.uci.slice(2, 4);
       setShakeSquare(destSq);
@@ -529,8 +541,11 @@ export function DrillView({
     setLastMove({ from: played.uci.slice(0, 2), to: destSq });
     setHintArrow(null);
     if (isFinalStep) {
+      playLineCompleteSound();
       setLineCompleteSquare(destSq);
       setLineCompleteBanner(true);
+    } else {
+      playMoveSound(played.san);
     }
 
     setSummary(prev => ({

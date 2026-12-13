@@ -12,6 +12,7 @@ import { createDrillRoutes } from './drills/routes';
 import { EngineBusyError } from './engine/hyperion-pool';
 import { createLichessRoutes } from './engine/lichess';
 import { createAnalysisRoutes } from './engine/routes';
+import { createRateLimiter } from './middleware/rate-limit';
 import { createRepertoireRoutes } from './repertoires/routes';
 
 function renderQuietMasteryLandingHtml(gitSha: string): string {
@@ -59,8 +60,8 @@ function renderQuietMasteryLandingHtml(gitSha: string): string {
       margin-bottom: 12px;
     }
     h1 {
-      font-family: "Instrument Serif", "New York", Georgia, serif;
-      font-weight: 400;
+      font-family: "Playfair Display", "New York", Georgia, serif;
+      font-weight: 600;
       font-size: 44px;
       line-height: 1.05;
       margin: 0 0 12px;
@@ -141,6 +142,13 @@ export function createApp(ctx: ServerContext): Hono {
     await next();
   });
 
+  app.use('*', async (c, next) => {
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    c.header('X-Frame-Options', 'DENY');
+    await next();
+  });
+
   app.onError((err, c) => {
     if (err instanceof EngineBusyError) {
       c.header('Retry-After', '5');
@@ -195,12 +203,47 @@ export function createApp(ctx: ServerContext): Hono {
           googleAuth: Boolean(ctx.config.googleClientId && ctx.config.googleClientSecret),
           stripe: Boolean(ctx.config.stripeSecretKey),
           smtp: isSmtpConfigured(ctx.config),
+          lichessToken: Boolean(ctx.config.lichessApiToken),
         },
         timestamp: new Date().toISOString(),
       },
       dbOk ? 200 : 503
     );
   });
+
+  const disableLimits = ctx.config.nodeEnv === 'test';
+  const authLimiter = createRateLimiter({
+    windowMs: 15 * 60_000,
+    max: 20,
+    keyPrefix: 'auth',
+    disabled: disableLimits,
+  });
+  const resetLimiter = createRateLimiter({
+    windowMs: 15 * 60_000,
+    max: 8,
+    keyPrefix: 'reset',
+    disabled: disableLimits,
+  });
+  const engineLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 30,
+    keyPrefix: 'engine',
+    disabled: disableLimits,
+  });
+  const explorerLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 120,
+    keyPrefix: 'explorer',
+    disabled: disableLimits,
+  });
+
+  app.use('/api/v1/auth/login', authLimiter);
+  app.use('/api/v1/auth/register', authLimiter);
+  app.use('/api/v1/auth/forgot-password', resetLimiter);
+  app.use('/api/v1/auth/reset-password', resetLimiter);
+  app.use('/api/v1/analysis/hyperion', engineLimiter);
+  app.use('/api/v1/analysis/hyperion/stream', engineLimiter);
+  app.use('/api/v1/explorer/lichess', explorerLimiter);
 
   app.route('/', createAuthRoutes(ctx));
   app.route('/', createRepertoireRoutes(ctx));

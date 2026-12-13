@@ -2,6 +2,7 @@ import {
   RepertoireGraph,
   START_CANONICAL_FEN,
   applyMove,
+  isPlayerTurn,
   type BoardArrow,
   type CanonicalFen,
   type RepertoireMoveEdge,
@@ -21,8 +22,10 @@ import {
   Play,
   Plus,
   Save,
+  Search,
   Square,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SettingsTab } from '../components/SettingsModal';
@@ -30,6 +33,7 @@ import { HyperionBadge } from '../components/HyperionBadge';
 import { Chessboard } from '../components/board/Chessboard';
 import { EvalBar, formatEvalScore } from '../components/board/EvalBar';
 import { ApiError, api } from '../lib/api';
+import { playMoveSound } from '../lib/sound';
 import { REPERTOIRE_STARTERS, importStarterRepertoire } from '../lib/starters';
 import type {
   BoardOverlayArrow,
@@ -493,6 +497,7 @@ export function StudioView({
 
       const nextHistory = [...history.slice(0, cursor + 1), nextNode];
       const nextCursor = cursor + 1;
+      playMoveSound(played.san);
       setHistory(nextHistory);
       setCursor(nextCursor);
 
@@ -631,6 +636,65 @@ export function StudioView({
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Failed to create bookmark.', 'crimson');
     }
+  };
+
+  const handleDeleteChapter = async (chapterId: string) => {
+    if (!detail) return;
+    try {
+      await api.deleteChapter(detail.repertoire.id, chapterId);
+      await loadRepertoire(detail.repertoire.id, true);
+      await onWorkspaceChanged();
+      onToast('Bookmark removed.', 'brass');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to remove bookmark.', 'crimson');
+    }
+  };
+
+  const handleFindGap = () => {
+    if (!detail || !graph) return;
+    const visited = new Set<string>([detail.repertoire.startFen]);
+    const queue: Array<{ fen: CanonicalFen; path: HistoryNode[] }> = [
+      { fen: detail.repertoire.startFen, path: [{ fen: detail.repertoire.startFen }] },
+    ];
+
+    while (queue.length > 0) {
+      const current = queue.shift();
+      if (!current) break;
+      const outgoing = graph.getOutgoingMoves(current.fen);
+
+      if (
+        current.path.length > 1 &&
+        isPlayerTurn(current.fen, detail.repertoire.side) &&
+        outgoing.length === 0
+      ) {
+        setHistory(current.path);
+        setCursor(current.path.length - 1);
+        setActiveTab('explorer');
+        const moveNum = Math.ceil((current.path.length - 1) / 2);
+        onToast(`Gap at move ${moveNum} — pick your ${detail.repertoire.side} reply.`, 'brass');
+        return;
+      }
+
+      for (const edge of outgoing) {
+        if (visited.has(edge.toFen)) continue;
+        visited.add(edge.toFen);
+        queue.push({
+          fen: edge.toFen,
+          path: [
+            ...current.path,
+            {
+              fen: edge.toFen,
+              san: edge.san,
+              uci: edge.uci,
+              from: edge.uci.slice(0, 2),
+              to: edge.uci.slice(2, 4),
+            },
+          ],
+        });
+      }
+    }
+
+    onToast('No open gaps found in your saved lines.', 'sage');
   };
 
   const stopHyperion = useCallback(() => {
@@ -1035,17 +1099,30 @@ export function StudioView({
                     <span>
                       Your Moves ({outgoingMoves.length})
                     </span>
-                    {hasUnsavedInCurrentLine && (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-primary"
-                        disabled={savingLine}
-                        onClick={() => void saveHistoryPath(history, cursor)}
-                      >
-                        <Plus size={12} />
-                        Save line
-                      </button>
-                    )}
+                    <div style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                      {detail && detail.moves.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          title="Jump to an opponent line missing your reply"
+                          onClick={handleFindGap}
+                        >
+                          <Search size={12} />
+                          Find Gap
+                        </button>
+                      )}
+                      {hasUnsavedInCurrentLine && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={savingLine}
+                          onClick={() => void saveHistoryPath(history, cursor)}
+                        >
+                          <Plus size={12} />
+                          Save line
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {loading && !detail ? (
@@ -1457,17 +1534,30 @@ export function StudioView({
                   {detail && (
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
                       {detail.chapters.map(ch => (
-                        <button
+                        <span
                           key={ch.id}
-                          type="button"
-                          className={`btn btn-sm btn-pill ${ch.entryFen === currentFen ? 'btn-primary' : ''}`}
-                          onClick={() => {
-                            setHistory([{ fen: ch.entryFen }]);
-                            setCursor(0);
-                          }}
+                          className={`chapter-pill-group ${ch.entryFen === currentFen ? 'active' : ''}`}
                         >
-                          {ch.name}
-                        </button>
+                          <button
+                            type="button"
+                            className="chapter-pill-main"
+                            onClick={() => {
+                              setHistory([{ fen: ch.entryFen }]);
+                              setCursor(0);
+                            }}
+                          >
+                            {ch.name}
+                          </button>
+                          <button
+                            type="button"
+                            className="chapter-delete-btn"
+                            title={`Remove bookmark ${ch.name}`}
+                            aria-label={`Remove bookmark ${ch.name}`}
+                            onClick={() => void handleDeleteChapter(ch.id)}
+                          >
+                            <X size={11} />
+                          </button>
+                        </span>
                       ))}
                       <button
                         type="button"

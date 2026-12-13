@@ -1669,18 +1669,77 @@ a {
   }
 }
 
+.chapter-pill-group {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--surface-secondary);
+  border: 1px solid var(--border-hairline);
+  overflow: hidden;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.chapter-pill-group.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.chapter-pill-main {
+  border: none;
+  background: transparent;
+  padding: 5px 8px 5px 11px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.chapter-delete-btn {
+  border: none;
+  background: transparent;
+  padding: 5px 8px 5px 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.65;
+}
+
+.chapter-delete-btn:hover {
+  opacity: 1;
+}
+
 @media (max-width: 600px) {
   .topbar-wrap {
     padding: 8px 10px 0;
+  }
+  .topbar {
+    padding: 0 10px 0 12px;
+    gap: 8px;
+    height: 48px;
+  }
+  .topbar-brand .hyperion-trigger {
+    display: none;
+  }
+  .avatar-btn {
+    padding: 2px;
+  }
+  .avatar-btn > span:last-child {
+    display: none;
+  }
+  .topbar-actions .badge {
+    display: none;
+  }
+  .board-transport {
+    flex-wrap: wrap;
+    border-radius: var(--radius-lg);
   }
   .main-container {
     padding: 14px 12px 32px;
   }
   .topbar-brand-title {
-    font-size: 21px;
+    font-size: 20px;
   }
   .nav-pill {
-    padding: 5px 10px;
+    padding: 5px 9px;
     font-size: 12px;
   }
   .eval-bar-shell {
