@@ -1,0 +1,98 @@
+{
+  "identifier" : "A1B2C3D4-E5F6-4789-A012-3456789ABCDE",
+  "nonRenewingSubscriptions" : [
+
+  ],
+  "products" : [
+    {
+      "displayPrice" : "0.99",
+      "familyShareable" : false,
+      "internalID" : "67000001",
+      "localizations" : [
+        {
+          "description" : "50 never-expiring credits for deep Hyperion opening analysis.",
+          "displayName" : "50 Analysis Credits",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.cmcgrowth.overture.credits.50",
+      "referenceName" : "50 Analysis Credits",
+      "type" : "Consumable"
+    }
+  ],
+  "settings" : {
+    "_applicationInternalID" : "67000000",
+    "_developerTeamID" : "",
+    "_failTransactionsEnabled" : false,
+    "_locale" : "en_IE",
+    "_storefront" : "IRL",
+    "_storeKitErrors" : [
+
+    ]
+  },
+  "subscriptionGroups" : [
+    {
+      "id" : "21500001",
+      "localizations" : [
+
+      ],
+      "name" : "Overture Pro",
+      "subscriptions" : [
+        {
+          "adHocOffers" : [
+
+          ],
+          "codeOffers" : [
+
+          ],
+          "displayPrice" : "1.99",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "67000002",
+          "introductoryOffer" : null,
+          "localizations" : [
+            {
+              "description" : "Unlimited repertoires, deep Hyperion analysis up to depth 40, and cross-device sync.",
+              "displayName" : "Overture Pro Monthly",
+              "locale" : "en_US"
+            }
+          ],
+          "productID" : "com.cmcgrowth.overture.pro.monthly",
+          "recurringSubscriptionPeriod" : "P1M",
+          "referenceName" : "Overture Pro Monthly",
+          "subscriptionGroupID" : "21500001",
+          "type" : "RecurringSubscription"
+        },
+        {
+          "adHocOffers" : [
+
+          ],
+          "codeOffers" : [
+
+          ],
+          "displayPrice" : "19.99",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "67000003",
+          "introductoryOffer" : null,
+          "localizations" : [
+            {
+              "description" : "Unlimited repertoires, deep Hyperion analysis up to depth 40, and cross-device sync — billed annually.",
+              "displayName" : "Overture Pro Yearly",
+              "locale" : "en_US"
+            }
+          ],
+          "productID" : "com.cmcgrowth.overture.pro.yearly",
+          "recurringSubscriptionPeriod" : "P1Y",
+          "referenceName" : "Overture Pro Yearly",
+          "subscriptionGroupID" : "21500001",
+          "type" : "RecurringSubscription"
+        }
+      ]
+    }
+  ],
+  "version" : {
+    "major" : 4,
+    "minor" : 0
+  }
+}

@@ -12,11 +12,15 @@ function createMockContext(options?: {
   role?: 'user' | 'admin';
   hasProSub?: boolean;
   creditsBalance?: number;
+  googleClientId?: string;
+  googleClientSecret?: string;
 }) {
   const config = loadConfig({
     NODE_ENV: 'test',
     JWT_SECRET: 'test-jwt-secret',
     ADMIN_EMAIL: 'admin@overture.test',
+    GOOGLE_CLIENT_ID: options?.googleClientId,
+    GOOGLE_CLIENT_SECRET: options?.googleClientSecret,
   });
 
   const users = new Map<string, UserRow>();
@@ -478,5 +482,34 @@ describe('Overture Hono HTTP routes', () => {
     expect(patchJson.user.themePref).toBe('midnight');
     expect(patchJson.user.boardPreset).toBe('tournament');
     expect(patchJson.user.pieceStyle).toBe('neo');
+  });
+
+  test('supports iOS Google OAuth start state and rejects invalid mobile exchange tickets', async () => {
+    const { app } = createMockContext({
+      googleClientId: 'test-google-client-id',
+      googleClientSecret: 'test-google-client-secret',
+    });
+
+    const startRes = await app.request('/api/v1/auth/google/start?client=ios');
+    expect(startRes.status).toBe(302);
+    const location = startRes.headers.get('location') ?? '';
+    expect(location).toContain('https://accounts.google.com/o/oauth2/v2/auth');
+    const url = new URL(location);
+    const state = url.searchParams.get('state') ?? '';
+    expect(state.length).toBeGreaterThan(20);
+    const payloadJson = JSON.parse(
+      Buffer.from(state.split('.')[0]!, 'base64url').toString('utf8')
+    ) as { client?: string; nonce?: string };
+    expect(payloadJson.client).toBe('ios');
+    expect(startRes.headers.get('set-cookie')).toContain('ov_oauth_nonce=');
+
+    const badExchange = await app.request('/api/v1/auth/mobile/exchange', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticket: 'invalid_ticket_value_1234567890' }),
+    });
+    expect(badExchange.status).toBe(401);
+    const badBody = (await badExchange.json()) as { code: string };
+    expect(badBody.code).toBe('INVALID_MOBILE_TICKET');
   });
 });

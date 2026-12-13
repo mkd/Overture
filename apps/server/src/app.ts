@@ -239,6 +239,7 @@ export function createApp(ctx: ServerContext): Hono {
 
   app.use('/api/v1/auth/login', authLimiter);
   app.use('/api/v1/auth/register', authLimiter);
+  app.use('/api/v1/auth/mobile/exchange', authLimiter);
   app.use('/api/v1/auth/forgot-password', resetLimiter);
   app.use('/api/v1/auth/reset-password', resetLimiter);
   app.use('/api/v1/analysis/hyperion', engineLimiter);

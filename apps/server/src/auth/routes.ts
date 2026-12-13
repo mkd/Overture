@@ -72,6 +72,20 @@ const refreshSchema = z
   })
   .optional();
 
+const mobileExchangeSchema = z.object({
+  ticket: z.string().trim().min(16).max(256),
+});
+
+interface MobileOAuthTicketRecord {
+  accessToken: string;
+  refreshToken: string;
+  userId: string;
+  expiresAt: number;
+}
+
+const MOBILE_OAUTH_TICKET_TTL_MS = 120_000;
+const MOBILE_OAUTH_MAX_TICKETS = 2_000;
+
 const appleSignInSchema = z.object({
   identityToken: z.string().min(16),
   displayName: z.string().trim().min(1).max(80).optional(),
@@ -293,6 +307,20 @@ async function findOrCreateOAuthUser(
 
 export function createAuthRoutes(ctx: ServerContext): Hono<AuthEnv> {
   const app = new Hono<AuthEnv>();
+  const mobileOAuthTickets = new Map<string, MobileOAuthTicketRecord>();
+
+  const pruneMobileTickets = (now: number) => {
+    for (const [key, entry] of mobileOAuthTickets) {
+      if (entry.expiresAt <= now) {
+        mobileOAuthTickets.delete(key);
+      }
+    }
+    while (mobileOAuthTickets.size >= MOBILE_OAUTH_MAX_TICKETS) {
+      const oldest = mobileOAuthTickets.keys().next().value;
+      if (oldest === undefined) break;
+      mobileOAuthTickets.delete(oldest);
+    }
+  };
 
   app.post('/api/v1/auth/register', async c => {
     const body = registerSchema.parse(await c.req.json());
@@ -701,8 +729,9 @@ export function createAuthRoutes(ctx: ServerContext): Hono<AuthEnv> {
     const nonce = randomBytes(16).toString('base64url');
     const nextPath = c.req.query('next') || '/';
     const safeNext = nextPath.startsWith('/') ? nextPath : '/';
+    const client = c.req.query('client') === 'ios' ? 'ios' : 'web';
     const state = encodeOAuthState(
-      { nonce, issuedAt: Date.now(), next: safeNext },
+      { nonce, issuedAt: Date.now(), next: safeNext, client },
       ctx.config.jwtSecret
     );
 
@@ -783,9 +812,58 @@ export function createAuthRoutes(ctx: ServerContext): Hono<AuthEnv> {
       return { user, tokens };
     });
 
+    if (verifiedState.client === 'ios') {
+      const now = Date.now();
+      pruneMobileTickets(now);
+      const ticket = randomBytes(32).toString('base64url');
+      mobileOAuthTickets.set(ticket, {
+        accessToken: session.tokens.accessToken,
+        refreshToken: session.tokens.refreshToken,
+        userId: session.user.id,
+        expiresAt: now + MOBILE_OAUTH_TICKET_TTL_MS,
+      });
+      return c.redirect(`overture://auth/callback?ticket=${encodeURIComponent(ticket)}`);
+    }
+
     setSessionCookies(c, ctx, session.tokens.accessToken, session.tokens.refreshToken);
     const nextPath = verifiedState.next && verifiedState.next.startsWith('/') ? verifiedState.next : '/';
     return c.redirect(`${ctx.config.publicUrl}${nextPath}`);
+  });
+
+  app.post('/api/v1/auth/mobile/exchange', async c => {
+    const body = mobileExchangeSchema.parse(await c.req.json());
+    const now = Date.now();
+    const record = mobileOAuthTickets.get(body.ticket);
+    if (record) {
+      mobileOAuthTickets.delete(body.ticket);
+    }
+    pruneMobileTickets(now);
+
+    if (!record || record.expiresAt <= now) {
+      throw new HttpError(401, 'Invalid or expired sign-in ticket.', 'INVALID_MOBILE_TICKET');
+    }
+
+    const userRes = await ctx.db.query<UserRow>(
+      `SELECT ${USER_COLS}
+       FROM users
+       WHERE id = $1`,
+      [record.userId]
+    );
+    const found = userRes.rows[0];
+    if (!found) {
+      throw new HttpError(401, 'Account no longer exists.', 'ACCOUNT_NOT_FOUND');
+    }
+
+    const user = await ensureAdminRoleIfMatched(ctx.db, ctx, found);
+    const entitlement = await getUserEntitlement(ctx.db, user);
+
+    return c.json({
+      accessToken: record.accessToken,
+      refreshToken: record.refreshToken,
+      expiresIn: ctx.config.accessTokenTtlSeconds,
+      user: toPublicUser(user),
+      entitlement,
+    });
   });
 
   app.get('/api/v1/account', requireAuth(ctx), async c => {

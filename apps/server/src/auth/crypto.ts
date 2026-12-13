@@ -49,6 +49,7 @@ export interface OAuthStatePayload {
   nonce: string;
   issuedAt: number;
   next?: string;
+  client?: 'web' | 'ios';
 }
 
 export async function hashPassword(password: string): Promise<string> {

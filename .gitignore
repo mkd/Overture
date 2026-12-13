@@ -33,5 +33,7 @@ lerna-debug.log*
 # Xcode / iOS build artifacts
 apps/ios/.build
 apps/ios/DerivedData
+apps/ios/OvertureCore/.build
+apps/ios/OvertureCore/.swiftpm
 *.xcodeproj/xcuserdata
 *.xcworkspace/xcuserdata
