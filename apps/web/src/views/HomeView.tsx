@@ -25,6 +25,7 @@ interface HomeViewProps {
   repertoires: RepertoireSummary[];
   loading: boolean;
   onRefresh: () => Promise<void>;
+  onOpenBoard: () => void;
   onOpenRepertoire: (id: string) => void;
   onStartDrill: (opts: { repertoireId?: string; durationMinutes: SessionDurationMinutes }) => void;
   onOpenSettings: () => void;
@@ -40,6 +41,7 @@ export function HomeView({
   repertoires,
   loading,
   onRefresh,
+  onOpenBoard,
   onOpenRepertoire,
   onStartDrill,
   onOpenSettings,
@@ -66,6 +68,8 @@ export function HomeView({
     linesTotal: 0,
     linesMemorized: 0,
   };
+
+  const totalSavedMoves = repertoires.reduce((sum, r) => sum + r.moveCount, 0);
 
   const handleSelectStarter = (id: string) => {
     setStarterId(id);
@@ -94,7 +98,7 @@ export function HomeView({
       setShowCreate(false);
       setNewName('');
       await onRefresh();
-      onToast(`Created "${created.repertoire.name}"`, 'sage');
+      onToast(`Created "${created.repertoire.name}".`, 'sage');
       onOpenRepertoire(created.repertoire.id);
     } catch (err) {
       if (err instanceof ApiError && err.status === 402) {
@@ -175,20 +179,13 @@ export function HomeView({
     <div>
       <div className="home-header">
         <div>
-          <h1 className="home-title">Welcome back, {user.displayName}</h1>
-          <p className="home-subtitle">
-            {entitlement.isLifetime
-              ? 'Lifetime Pro · Unlimited repertoires & deep Hyperion analysis'
-              : entitlement.isPro
-                ? 'Overture Pro · Unlimited repertoires & deep Hyperion analysis'
-                : `Free Plan · ${repertoires.length}/${entitlement.limits.maxRepertoires ?? 2} repertoires · ${entitlement.creditsBalance} deep credits`}
-          </p>
+          <h1 className="home-title">Repertoires</h1>
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           {!entitlement.isPro && (
             <button type="button" className="btn" onClick={onOpenSettings}>
-              Upgrade to Pro
+              Upgrade
             </button>
           )}
           <button
@@ -207,65 +204,47 @@ export function HomeView({
         </div>
       </div>
 
-      <div className="metrics-grid">
-        <div className="card metric-card">
-          <div className="metric-label">Moves Due</div>
-          <div className="metric-value" style={{ color: totals.movesDue > 0 ? 'var(--accent)' : 'var(--sage)' }}>
+      <div className="card compact-stats-strip">
+        <div className="compact-stat">
+          <span className="compact-stat-label">Due today</span>
+          <span
+            className="compact-stat-value tabular"
+            style={{ color: totals.movesDue > 0 ? 'var(--accent)' : 'var(--sage)' }}
+          >
             {totals.movesDue}
-          </div>
-          <div className="metric-sub">{totals.newMoves} unstudied</div>
+          </span>
         </div>
-
-        <div className="card metric-card">
-          <div className="metric-label">Positions Mastered</div>
-          <div className="metric-value">{totals.positionsMastered}</div>
-          <div className="metric-sub">of {totals.totalPlayerMoves} player moves</div>
+        <div className="compact-stat">
+          <span className="compact-stat-label">Mastered</span>
+          <span className="compact-stat-value tabular">{totals.positionsMastered}</span>
         </div>
-
-        <div className="card metric-card">
-          <div className="metric-label">Lines Memorized</div>
-          <div className="metric-value">
-            {totals.linesMemorized}
-            <span style={{ fontSize: 16, color: 'var(--text-secondary)' }}>/{totals.linesTotal}</span>
-          </div>
-          <div className="metric-sub">100% line stability ≥ 7d</div>
-        </div>
-
-        <div className="card metric-card">
-          <div className="metric-label">Quiet Consistency</div>
-          <div className="metric-value">{stats?.reviewsToday ?? 0}</div>
-          <div className="metric-sub">
-            reviews today · {stats?.dailyStreakDays ?? 0}d streak
-          </div>
+        <div className="compact-stat">
+          <span className="compact-stat-label">Streak</span>
+          <span className="compact-stat-value tabular">{stats?.dailyStreakDays ?? 0}d</span>
         </div>
       </div>
 
-      <div className="card drill-presets-bar">
-        <div>
-          <div style={{ fontWeight: 500 }}>Focused FSRS-6 Drill</div>
-          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-            1-to-3 move contextual drills across due canonical positions
+      {totalSavedMoves > 0 && (
+        <div className="card drill-presets-bar">
+          <div style={{ fontWeight: 500 }}>Quick Practice</div>
+          <div className="preset-btn-group">
+            {SESSION_PRESETS.map(mins => {
+              const isPreferred = user.preferredSessionMinutes === mins;
+              return (
+                <button
+                  key={mins}
+                  type="button"
+                  className={`btn btn-pill ${isPreferred ? 'btn-primary' : ''}`}
+                  onClick={() => onStartDrill({ durationMinutes: mins })}
+                >
+                  <Play size={13} />
+                  {mins} min
+                </button>
+              );
+            })}
           </div>
         </div>
-
-        <div className="preset-btn-group">
-          {SESSION_PRESETS.map(mins => {
-            const isPreferred = user.preferredSessionMinutes === mins;
-            return (
-              <button
-                key={mins}
-                type="button"
-                className={`btn btn-pill ${isPreferred ? 'btn-primary' : ''}`}
-                disabled={repertoires.length === 0}
-                onClick={() => onStartDrill({ durationMinutes: mins })}
-              >
-                <Play size={13} />
-                {mins} min
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      )}
 
       {loading && repertoires.length === 0 ? (
         <div className="card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-secondary)' }}>
@@ -274,23 +253,27 @@ export function HomeView({
       ) : repertoires.length === 0 ? (
         <div className="card" style={{ padding: 36, textAlign: 'center' }}>
           <h2 className="wordmark" style={{ fontSize: 30, margin: '0 0 8px' }}>
-            Start your first repertoire
+            Build your opening repertoire
           </h2>
-          <p style={{ color: 'var(--text-secondary)', maxWidth: 460, margin: '0 auto 20px' }}>
-            Build an opening tree move-by-move on the board, import a PGN with nested variations,
-            or pick a starter line like the Ruy Lopez or Sicilian Najdorf.
+          <p style={{ color: 'var(--text-secondary)', maxWidth: 440, margin: '0 auto 20px' }}>
+            Play moves directly on the board, import a PGN, or pick a starter opening for White or Black.
           </p>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => {
-              setNewName('Ruy Lopez — Morphy & Berlin');
-              setShowCreate(true);
-            }}
-          >
-            <Plus size={16} />
-            Create Repertoire
-          </button>
+          <div style={{ display: 'flex', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-primary" onClick={onOpenBoard}>
+              Open Board
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setNewName('Ruy Lopez — Morphy & Berlin');
+                setShowCreate(true);
+              }}
+            >
+              <Plus size={16} />
+              New Repertoire
+            </button>
+          </div>
         </div>
       ) : (
         <div className="repertoire-grid">
@@ -305,7 +288,7 @@ export function HomeView({
                     <div style={{ fontSize: 16, fontWeight: 600 }}>{rep.name}</div>
                     <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
                       {rep.side === 'white' ? 'White' : 'Black'} · {rep.chapterCount} chapters ·{' '}
-                      <span className="tabular">{rep.moveCount}</span> edges
+                      <span className="tabular">{rep.moveCount}</span> moves
                     </div>
                   </div>
                 </div>
@@ -319,7 +302,7 @@ export function HomeView({
 
               <div className="rep-stats-row">
                 <div>
-                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Player Moves</div>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Moves</div>
                   <div className="tabular" style={{ fontWeight: 500 }}>
                     {rep.metrics.totalPlayerMoves}
                   </div>
@@ -346,7 +329,7 @@ export function HomeView({
                     onClick={() => onOpenRepertoire(rep.id)}
                   >
                     <BookOpen size={14} />
-                    Study
+                    Open Board
                   </button>
                   <button
                     type="button"
@@ -359,7 +342,7 @@ export function HomeView({
                     }
                   >
                     <Play size={14} />
-                    Drill
+                    Practice
                   </button>
                 </div>
 
@@ -423,7 +406,7 @@ export function HomeView({
 
             <form className="auth-form" onSubmit={handleCreateSubmit}>
               <label className="field">
-                <span className="field-label">Starter Template</span>
+                <span className="field-label">Starter Opening</span>
                 <select
                   className="select"
                   value={starterId}
@@ -438,7 +421,7 @@ export function HomeView({
               </label>
 
               <label className="field">
-                <span className="field-label">Repertoire Name</span>
+                <span className="field-label">Name</span>
                 <input
                   className="input"
                   required
@@ -465,7 +448,7 @@ export function HomeView({
                   Cancel
                 </button>
                 <button type="submit" className="btn btn-primary" disabled={creating}>
-                  {creating ? 'Creating…' : 'Create & Open Studio'}
+                  {creating ? 'Creating…' : 'Create & Open Board'}
                 </button>
               </div>
             </form>
@@ -494,7 +477,7 @@ export function HomeView({
               </div>
 
               <label className="field">
-                <span className="field-label">Optional Chapter Name</span>
+                <span className="field-label">Optional Bookmark Name</span>
                 <input
                   className="input"
                   placeholder="e.g. Mainline 6.Be3"
@@ -514,7 +497,7 @@ export function HomeView({
               </label>
 
               <label className="field">
-                <span className="field-label">PGN Movetext (variations & comments supported)</span>
+                <span className="field-label">PGN Movetext (variations &amp; comments supported)</span>
                 <textarea
                   className="textarea tabular"
                   rows={7}

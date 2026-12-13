@@ -107,8 +107,8 @@ function renderQuietMasteryLandingHtml(gitSha: string): string {
     <div class="eyebrow">Quiet Mastery</div>
     <h1>Overture</h1>
     <p>
-      Editorial chess opening repertoire studio powered by canonical FEN transposition graphs,
-      FSRS-6 spaced repetition, and server-side Hyperion chess analysis.
+      Explore chess openings with Hyperion and Lichess Masters, build your White and Black
+      repertoires, and practice your lines with quick daily drills.
     </p>
     <div class="meta">
       <a class="pill" href="/overture/api/v1/health"><span class="dot"></span>API Health</a>

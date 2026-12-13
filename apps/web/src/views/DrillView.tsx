@@ -5,10 +5,11 @@ import {
   type DrillSequence,
   type SessionDurationMinutes,
 } from '@overture/core';
-import { CheckCircle2, HelpCircle, Play, RotateCcw } from 'lucide-react';
+import { CheckCircle2, HelpCircle, Play, Plus, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chessboard } from '../components/board/Chessboard';
-import { api } from '../lib/api';
+import { ApiError, api } from '../lib/api';
+import { REPERTOIRE_STARTERS, importStarterRepertoire } from '../lib/starters';
 import type { BoardOverlayArrow, BoardPreset, RepertoireSummary } from '../lib/types';
 
 interface DrillViewProps {
@@ -21,7 +22,10 @@ interface DrillViewProps {
     durationMinutes?: SessionDurationMinutes;
   } | null;
   onFinishedSession: () => Promise<void>;
+  onOpenBoard: () => void;
+  onSelectRepertoire: (id: string | null) => void;
   onExit: () => void;
+  onOpenBilling: () => void;
   onToast: (message: string, tone?: 'brass' | 'sage' | 'crimson') => void;
 }
 
@@ -44,7 +48,10 @@ export function DrillView({
   defaultDuration,
   initialTarget,
   onFinishedSession,
+  onOpenBoard,
+  onSelectRepertoire,
   onExit,
+  onOpenBilling,
   onToast,
 }: DrillViewProps) {
   const [selectedRepId, setSelectedRepId] = useState<string>(initialTarget?.repertoireId ?? '');
@@ -54,6 +61,7 @@ export function DrillView({
   const [includeNew, setIncludeNew] = useState(true);
 
   const [loading, setLoading] = useState(false);
+  const [loadingStarter, setLoadingStarter] = useState<string | null>(null);
   const [sequences, setSequences] = useState<DrillSequence[] | null>(null);
   const [seqIndex, setSeqIndex] = useState(0);
   const [stepIndex, setStepIndex] = useState(0);
@@ -83,6 +91,16 @@ export function DrillView({
   const stepStartRef = useRef<number>(Date.now());
   const autoLaunchDoneRef = useRef(false);
 
+  const totalMoves = useMemo(
+    () => repertoires.reduce((sum, r) => sum + r.moveCount, 0),
+    [repertoires]
+  );
+
+  const starterOptions = useMemo(
+    () => REPERTOIRE_STARTERS.filter(s => s.id !== 'empty').slice(0, 3),
+    []
+  );
+
   const startSession = useCallback(
     async (opts?: { repId?: string; chapterId?: string; mins?: SessionDurationMinutes }) => {
       const mins = opts?.mins ?? durationMinutes;
@@ -110,7 +128,7 @@ export function DrillView({
         setHintArrow(null);
         setUsedHint(false);
       } catch (err) {
-        onToast(err instanceof Error ? err.message : 'Could not build drill session.', 'crimson');
+        onToast(err instanceof Error ? err.message : 'Could not start practice session.', 'crimson');
       } finally {
         setLoading(false);
       }
@@ -118,7 +136,29 @@ export function DrillView({
     [durationMinutes, selectedRepId, includeNew, onToast]
   );
 
-  // Auto-start if user clicked a preset button from Home or Studio
+  const handleQuickStartStarter = async (starterId: string) => {
+    setLoadingStarter(starterId);
+    try {
+      const loaded = await importStarterRepertoire(starterId, repertoires);
+      if (!loaded) return;
+      setSelectedRepId(loaded.repertoireId);
+      onSelectRepertoire(loaded.repertoireId);
+      await onFinishedSession();
+      onToast(`Loaded ${loaded.label}.`, 'sage');
+      await startSession({ repId: loaded.repertoireId, mins: durationMinutes });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 402) {
+        onToast(err.message, 'brass');
+        onOpenBilling();
+      } else {
+        onToast(err instanceof Error ? err.message : 'Could not load starter.', 'crimson');
+      }
+    } finally {
+      setLoadingStarter(null);
+    }
+  };
+
+  // Auto-start if user clicked Practice from Build or Repertoires
   useEffect(() => {
     if (initialTarget && !autoLaunchDoneRef.current) {
       autoLaunchDoneRef.current = true;
@@ -234,7 +274,7 @@ export function DrillView({
       setFeedback({
         tone: 'brass',
         title: 'Also in your repertoire — try the other line',
-        detail: `${played.san} is saved at this position, but today's card targets a different branch.`,
+        detail: `${played.san} is saved here, but this drill expects a different variation.`,
         square: played.uci.slice(2, 4),
       });
       return;
@@ -250,13 +290,12 @@ export function DrillView({
       setHintArrow(targetArrow);
       setFeedback({
         tone: 'crimson',
-        title: `Not ${played.san} — repertoire move is ${currentStep.targetSan}`,
-        detail: 'Card rated Again and re-queued in this session.',
+        title: `Not ${played.san} — the move is ${currentStep.targetSan}`,
+        detail: "We'll practice this move again shortly.",
         square: played.uci.slice(2, 4),
         awaitContinue: true,
       });
 
-      // Log Again (1) and re-queue isolated step inside session
       void api
         .submitDrillReview({
           cardId: currentStep.cardId,
@@ -308,8 +347,8 @@ export function DrillView({
       });
       setFeedback({
         tone: 'sage',
-        title: `${played.san} · ${usedHint ? 'Hard' : 'Good'}`,
-        detail: `Next review in ${formatDays(reviewed.scheduledDays)}`,
+        title: `${played.san} · Correct`,
+        detail: `Next review: ${formatDays(reviewed.scheduledDays)}`,
         square: played.uci.slice(2, 4),
       });
     } catch {
@@ -339,25 +378,72 @@ export function DrillView({
     return count + stepIndex + 1;
   }, [sequences, seqIndex, stepIndex]);
 
+  if (!sequences && totalMoves === 0) {
+    return (
+      <div className="card" style={{ maxWidth: 520, margin: '28px auto', padding: 30 }}>
+        <h1 className="home-title" style={{ fontSize: 32, marginBottom: 6 }}>
+          No moves to practice yet
+        </h1>
+        <p className="home-subtitle" style={{ marginBottom: 20 }}>
+          Add moves on the board or load a starter opening to start practicing.
+        </p>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <button type="button" className="btn btn-primary" onClick={onOpenBoard}>
+            Open Board
+          </button>
+
+          <div
+            style={{
+              paddingTop: 12,
+              borderTop: '1px solid var(--border-hairline)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <span className="field-label">Or start practicing with an opening</span>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {starterOptions.map(starter => (
+                <button
+                  key={starter.id}
+                  type="button"
+                  className="btn btn-sm btn-pill"
+                  disabled={loadingStarter !== null}
+                  onClick={() => void handleQuickStartStarter(starter.id)}
+                >
+                  <Plus size={12} />
+                  {loadingStarter === starter.id
+                    ? 'Loading…'
+                    : starter.label.replace(/\s*\((White|Black)\)$/, '')}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!sequences) {
     return (
       <div className="card" style={{ maxWidth: 520, margin: '24px auto', padding: 28 }}>
         <h1 className="home-title" style={{ fontSize: 32 }}>
-          Drill Session
+          Practice
         </h1>
         <p className="home-subtitle" style={{ marginBottom: 20 }}>
-          Focused 1-to-3 move contextual reviews scheduled by FSRS-6.
+          Test your opening memory with short timed drills.
         </p>
 
         <div className="auth-form">
           <label className="field">
-            <span className="field-label">Repertoire Scope</span>
+            <span className="field-label">Opening</span>
             <select
               className="select"
               value={selectedRepId}
               onChange={e => setSelectedRepId(e.target.value)}
             >
-              <option value="">All Repertoires</option>
+              <option value="">All Openings</option>
               {repertoires.map(rep => (
                 <option key={rep.id} value={rep.id}>
                   {rep.name} ({rep.metrics.movesDue} due)
@@ -388,21 +474,21 @@ export function DrillView({
               checked={includeNew}
               onChange={e => setIncludeNew(e.target.checked)}
             />
-            Include unstudied moves
+            Include new moves
           </label>
 
           <div style={{ display: 'flex', gap: 10, marginTop: 8 }}>
             <button
               type="button"
               className="btn btn-primary"
-              disabled={loading || repertoires.length === 0}
+              disabled={loading}
               onClick={() => void startSession()}
             >
               <Play size={14} />
-              {loading ? 'Building Session…' : 'Begin Session'}
+              {loading ? 'Starting…' : 'Start Practice'}
             </button>
             <button type="button" className="btn" onClick={onExit}>
-              Cancel
+              Back to Board
             </button>
           </div>
         </div>
@@ -418,30 +504,30 @@ export function DrillView({
       <div className="card" style={{ maxWidth: 520, margin: '28px auto', padding: 32, textAlign: 'center' }}>
         <CheckCircle2 size={34} color="var(--sage)" style={{ marginBottom: 10 }} />
         <h2 className="wordmark" style={{ fontSize: 34, margin: '0 0 6px' }}>
-          {sequences.length === 0 ? 'All Caught Up' : 'Session Complete'}
+          {sequences.length === 0 ? 'All Caught Up' : 'Practice Complete'}
         </h2>
         <p style={{ color: 'var(--text-secondary)', margin: '0 0 22px' }}>
           {sequences.length === 0
-            ? 'No moves are currently due in this repertoire.'
-            : 'Every due card has been scheduled cleanly via FSRS-6.'}
+            ? 'No moves are due right now.'
+            : 'Great session — your review schedule is updated.'}
         </p>
 
         {sequences.length > 0 && (
           <div className="rep-stats-row" style={{ marginBottom: 22 }}>
             <div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Completed</div>
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Reviewed</div>
               <div className="tabular" style={{ fontSize: 18, fontWeight: 600 }}>
                 {summary.completed}
               </div>
             </div>
             <div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Clean Accuracy</div>
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Accuracy</div>
               <div className="tabular" style={{ fontSize: 18, fontWeight: 600 }}>
                 {accuracy}%
               </div>
             </div>
             <div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Re-queued</div>
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>To Retry</div>
               <div className="tabular" style={{ fontSize: 18, fontWeight: 600 }}>
                 {summary.mistakes}
               </div>
@@ -455,7 +541,7 @@ export function DrillView({
             Practice Again
           </button>
           <button type="button" className="btn" onClick={onExit}>
-            Back to Home
+            Back to Board
           </button>
         </div>
       </div>
@@ -465,14 +551,11 @@ export function DrillView({
   return (
     <div>
       <div className="card drill-banner">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <span className="badge badge-brass tabular">
-            Step {completedStepOrdinal} / {totalStepsCount}
+            {completedStepOrdinal} / {totalStepsCount}
           </span>
-          <span className="badge tabular">
-            Chain {stepIndex + 1}/{currentSeq.steps.length}
-          </span>
-          <span className="badge">{currentSeq.side === 'white' ? 'Playing White' : 'Playing Black'}</span>
+          <span className="badge">{currentSeq.side === 'white' ? 'White' : 'Black'}</span>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -480,7 +563,7 @@ export function DrillView({
             {formatClock(secondsRemaining)}
           </span>
           <button type="button" className="btn btn-sm" onClick={onExit}>
-            End Session
+            End
           </button>
         </div>
       </div>
@@ -507,7 +590,7 @@ export function DrillView({
           <div className="study-header">
             <div>
               <div style={{ fontSize: 16, fontWeight: 600 }}>
-                {animating ? 'Opponent moving…' : `Find your ${currentSeq.side} move`}
+                {animating ? 'Opponent moving…' : `Play your ${currentSeq.side} move`}
               </div>
               <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
                 Drag or tap a piece on the board
@@ -566,8 +649,8 @@ export function DrillView({
                 }}
               >
                 {currentSeq.leadInMoves.length > 0
-                  ? `Context: ${currentSeq.leadInMoves.map(m => m.san).join(' ')}`
-                  : 'Recall your repertoire response from this position.'}
+                  ? `Line: ${currentSeq.leadInMoves.map(m => m.san).join(' ')}`
+                  : 'Find your prepared response.'}
               </div>
             )}
           </div>

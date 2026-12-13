@@ -79,7 +79,7 @@ export async function sendWelcomeEmail(
         `Hi ${displayName},`,
         ``,
         `Welcome to Overture! Your account (${toEmail}) is ready.`,
-        `Build canonical FEN repertoires, explore lines with Hyperion and Lichess Masters, and drill with FSRS-6 spaced repetition.`,
+        `Explore openings with Hyperion and Lichess Masters, build your White and Black repertoires, and sharpen your memory with quick daily drills.`,
         ``,
         `Open Overture: ${config.publicUrl}/`,
       ].join('\n'),
@@ -88,7 +88,7 @@ export async function sendWelcomeEmail(
           <div style="font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:#C9A96E;margin-bottom:8px;">Quiet Mastery</div>
           <h2 style="font-family:Georgia,serif;font-weight:400;font-size:30px;margin:0 0 12px;">Welcome to Overture</h2>
           <p style="font-size:14px;line-height:1.6;color:#9B9CA4;margin:0 0 20px;">
-            Hi <strong style="color:#F4F3EF;">${displayName}</strong> — your opening repertoire studio is ready. Build transposition-aware lines, inspect evaluations with <strong style="color:#F4F3EF;">Hyperion</strong>, and master your lines with FSRS-6 drills.
+            Hi <strong style="color:#F4F3EF;">${displayName}</strong> — your account is ready. Explore openings with Lichess Masters and <strong style="color:#F4F3EF;">Hyperion</strong>, build your White and Black repertoires, and practice lines with daily drills.
           </p>
           <a href="${config.publicUrl}/" style="display:inline-block;padding:11px 20px;border-radius:10px;background:#C9A96E;color:#141518;text-decoration:none;font-size:14px;font-weight:600;">
             Open Overture

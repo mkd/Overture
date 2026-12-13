@@ -109,8 +109,7 @@ export function AuthView({
         <div className="auth-eyebrow">Quiet Mastery</div>
         <h1 className="auth-title">Overture</h1>
         <p className="auth-subtitle">
-          Minimalist chess opening repertoire studio with canonical transposition graphs,
-          FSRS-6 drills, and Hyperion analysis.
+          Explore openings, build your White and Black repertoires, and practice your lines.
         </p>
 
         {mode !== 'forgot' && (
@@ -275,7 +274,7 @@ export function AuthView({
 
         <div className="auth-divider">explore first</div>
         <button type="button" className="btn" style={{ width: '100%' }} onClick={onOpenSandbox}>
-          Try Sandbox Board & Lichess Explorer
+          Explore Openings Without Signing In
         </button>
 
         <div

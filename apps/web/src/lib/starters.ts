@@ -1,10 +1,46 @@
 import type { Side } from '@overture/core';
+import { api } from './api';
+import type { RepertoireSummary } from './types';
 
 export interface RepertoireStarter {
   id: string;
   label: string;
   side: Side;
   pgn: string;
+}
+
+export async function importStarterRepertoire(
+  starterId: string,
+  existingRepertoires: RepertoireSummary[],
+  preferredRepId?: string | null
+): Promise<{ repertoireId: string; side: Side; label: string } | null> {
+  const starter = REPERTOIRE_STARTERS.find(s => s.id === starterId);
+  if (!starter || !starter.pgn) return null;
+
+  const preferred = preferredRepId
+    ? existingRepertoires.find(r => r.id === preferredRepId && r.side === starter.side)
+    : undefined;
+  const target = preferred ?? existingRepertoires.find(r => r.side === starter.side);
+
+  let repertoireId: string;
+  if (target) {
+    repertoireId = target.id;
+  } else {
+    const cleanName = starter.label.replace(/\s*\((White|Black)\)$/, '');
+    const created = await api.createRepertoire({ name: cleanName, side: starter.side });
+    repertoireId = created.repertoire.id;
+  }
+
+  await api.importPgn(repertoireId, {
+    pgn: starter.pgn,
+    chapterName: starter.label.replace(/\s*\((White|Black)\)$/, ''),
+  });
+
+  return {
+    repertoireId,
+    side: starter.side,
+    label: starter.label.replace(/\s*\((White|Black)\)$/, ''),
+  };
 }
 
 export const REPERTOIRE_STARTERS: RepertoireStarter[] = [
@@ -23,6 +59,15 @@ export const REPERTOIRE_STARTERS: RepertoireStarter[] = [
 1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 { Morphy Defense: keep the Spanish bishop active on the a2-g8 diagonal. }
 (3... Nf6 4. O-O Nxe4 5. d4 Nd6 6. Bxc6 dxc6 7. dxe5 Nf5 8. Qxd8+ Kxd8 { Berlin Endgame: target Black's kingside pawn majority. })
 4. Ba4 Nf6 5. O-O Be7 6. Re1 b5 7. Bb3 d6 8. c3 O-O 9. h3 *`,
+  },
+  {
+    id: 'italian-game',
+    label: 'Italian Game — Giuoco Piano (White)',
+    side: 'white',
+    pgn: `[Event "Italian Game — Giuoco Piano"]
+
+1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. c3 Nf6 5. d3 d6 6. O-O a6 7. Bb3 Ba7 { Build a classical center and prepare d4 at the right moment. }
+(3... Nf6 4. d3 Bc5 5. c3 d6 6. O-O O-O) *`,
   },
   {
     id: 'sicilian-najdorf',

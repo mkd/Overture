@@ -1,6 +1,6 @@
 import type { SessionDurationMinutes } from '@overture/core';
 import { Crown, Settings } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { HyperionBadge } from './components/HyperionBadge';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { api, resolveAvatarUrl, saveTokens, setOnUnauthorized } from './lib/api';
@@ -55,7 +55,7 @@ export function App() {
   const [entitlement, setEntitlement] = useState<EffectiveEntitlement | null>(null);
   const [sandboxMode, setSandboxMode] = useState(false);
 
-  const [view, setView] = useState<AppView>('home');
+  const [view, setView] = useState<AppView>('studio');
   const [activeRepId, setActiveRepId] = useState<string | null>(null);
   const [drillTarget, setDrillTarget] = useState<{
     repertoireId?: string;
@@ -71,6 +71,8 @@ export function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('profile');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
+  const hasAutoSelectedInitialRepRef = useRef(false);
+
   const pushToast = useCallback(
     (message: string, tone: 'brass' | 'sage' | 'crimson' = 'brass') => {
       const id = Date.now() + Math.random();
@@ -82,10 +84,10 @@ export function App() {
     []
   );
 
-  const openSettings = (tab: SettingsTab = 'profile') => {
+  const openSettings = useCallback((tab: SettingsTab = 'profile') => {
     setSettingsTab(tab);
     setSettingsOpen(true);
-  };
+  }, []);
 
   useEffect(() => {
     const apply = () => {
@@ -125,9 +127,20 @@ export function App() {
       setBoardPreset(acct.user.boardPreset);
       setRepertoires(repsRes.repertoires);
       setStats(statsRes);
-      if (repsRes.repertoires[0]) {
-        setActiveRepId(prev => prev ?? repsRes.repertoires[0]?.id ?? null);
-      }
+
+      setActiveRepId(prev => {
+        if (prev && repsRes.repertoires.some(r => r.id === prev)) {
+          return prev;
+        }
+        if (
+          !hasAutoSelectedInitialRepRef.current ||
+          (prev !== null && !repsRes.repertoires.some(r => r.id === prev))
+        ) {
+          hasAutoSelectedInitialRepRef.current = true;
+          return repsRes.repertoires[0]?.id ?? null;
+        }
+        return prev;
+      });
     } catch {
       // ignore if signed out
     } finally {
@@ -142,8 +155,10 @@ export function App() {
       setEntitlement(null);
       setRepertoires([]);
       setStats(null);
+      setActiveRepId(null);
+      hasAutoSelectedInitialRepRef.current = false;
       setSandboxMode(false);
-      setView('home');
+      setView('studio');
     });
 
     let active = true;
@@ -155,7 +170,6 @@ export function App() {
         // ignore health fetch failure
       }
 
-      // Always check account (supports cookie-based Google SSO redirect as well as Bearer tokens)
       try {
         const acct = await api.getAccount({ silent401: true });
         if (active) {
@@ -176,7 +190,7 @@ export function App() {
         const url = new URL(window.location.href);
         const billingParam = url.searchParams.get('billing');
         if (billingParam === 'success') {
-          pushToast('Payment confirmed! Syncing your Overture entitlement…', 'sage');
+          pushToast('Payment confirmed! Syncing your Overture membership…', 'sage');
           url.searchParams.delete('billing');
           url.searchParams.delete('session_id');
           window.history.replaceState({}, '', url.pathname + url.search);
@@ -200,8 +214,9 @@ export function App() {
     setEntitlement(session.entitlement);
     setTheme(session.user.themePref);
     setBoardPreset(session.user.boardPreset);
+    hasAutoSelectedInitialRepRef.current = false;
     setSandboxMode(false);
-    setView('home');
+    setView('studio');
     void refreshWorkspace();
   };
 
@@ -212,9 +227,10 @@ export function App() {
     setRepertoires([]);
     setStats(null);
     setActiveRepId(null);
+    hasAutoSelectedInitialRepRef.current = false;
     setSandboxMode(false);
     setSettingsOpen(false);
-    setView('home');
+    setView('studio');
   };
 
   const handleDeletedAccount = (res: DeleteAccountResponse) => {
@@ -223,9 +239,15 @@ export function App() {
     pushToast(note ? `Account deleted. ${note}` : 'Your account has been permanently deleted.', 'brass');
   };
 
+  const handleSelectRepertoire = useCallback((id: string | null) => {
+    hasAutoSelectedInitialRepRef.current = true;
+    setActiveRepId(id);
+  }, []);
+
   const showStudioNav = Boolean(user);
   const avatarSrc = resolveAvatarUrl(user?.avatarUrl);
   const initials = (user?.displayName || user?.email || 'O').slice(0, 2).toUpperCase();
+  const dueCount = stats?.totals.movesDue ?? 0;
 
   return (
     <div className="app-shell">
@@ -236,7 +258,7 @@ export function App() {
             className="topbar-brand"
             onClick={() => {
               if (user) {
-                setView('home');
+                setView('studio');
               } else {
                 setSandboxMode(false);
               }
@@ -252,34 +274,28 @@ export function App() {
             <nav className="topbar-nav" aria-label="Primary">
               <button
                 type="button"
-                className={`nav-pill ${view === 'home' ? 'active' : ''}`}
-                onClick={() => setView('home')}
-              >
-                Home
-              </button>
-              <button
-                type="button"
                 className={`nav-pill ${view === 'studio' ? 'active' : ''}`}
-                disabled={repertoires.length === 0 && !activeRepId}
-                onClick={() => {
-                  if (!activeRepId && repertoires[0]) {
-                    setActiveRepId(repertoires[0].id);
-                  }
-                  setView('studio');
-                }}
+                onClick={() => setView('studio')}
               >
-                Studio
+                Build
               </button>
               <button
                 type="button"
                 className={`nav-pill ${view === 'drill' ? 'active' : ''}`}
-                disabled={repertoires.length === 0}
                 onClick={() => {
                   setDrillTarget(null);
                   setView('drill');
                 }}
               >
-                Drill
+                <span>Practice</span>
+                {dueCount > 0 && <span className="nav-due-badge tabular">{dueCount}</span>}
+              </button>
+              <button
+                type="button"
+                className={`nav-pill ${view === 'home' ? 'active' : ''}`}
+                onClick={() => setView('home')}
+              >
+                Repertoires
               </button>
             </nav>
           )}
@@ -363,7 +379,10 @@ export function App() {
           />
         ) : !user && sandboxMode ? (
           <StudioView
-            repertoireId={null}
+            repertoires={[]}
+            activeRepertoireId={null}
+            onSelectRepertoire={() => {}}
+            onWorkspaceChanged={async () => {}}
             sandboxMode
             boardPreset={boardPreset}
             entitlement={null}
@@ -373,28 +392,12 @@ export function App() {
             onRequestAuth={() => setSandboxMode(false)}
             onToast={pushToast}
           />
-        ) : view === 'home' ? (
-          <HomeView
-            user={user!}
-            entitlement={entitlement!}
-            stats={stats}
-            repertoires={repertoires}
-            loading={loadingWorkspace}
-            onRefresh={refreshWorkspace}
-            onOpenRepertoire={id => {
-              setActiveRepId(id);
-              setView('studio');
-            }}
-            onStartDrill={opts => {
-              setDrillTarget(opts);
-              setView('drill');
-            }}
-            onOpenSettings={() => openSettings('billing')}
-            onToast={pushToast}
-          />
         ) : view === 'studio' ? (
           <StudioView
-            repertoireId={activeRepId ?? repertoires[0]?.id ?? null}
+            repertoires={repertoires}
+            activeRepertoireId={activeRepId}
+            onSelectRepertoire={handleSelectRepertoire}
+            onWorkspaceChanged={refreshWorkspace}
             sandboxMode={false}
             boardPreset={boardPreset}
             entitlement={entitlement}
@@ -407,21 +410,44 @@ export function App() {
               });
               setView('drill');
             }}
-            onOpenSettings={() => openSettings('billing')}
+            onOpenSettings={(tab = 'billing') => openSettings(tab)}
             onRequestAuth={() => {}}
             onToast={pushToast}
           />
-        ) : (
+        ) : view === 'drill' ? (
           <DrillView
             repertoires={repertoires}
             boardPreset={boardPreset}
             defaultDuration={user!.preferredSessionMinutes}
             initialTarget={drillTarget}
             onFinishedSession={refreshWorkspace}
+            onOpenBoard={() => setView('studio')}
+            onSelectRepertoire={handleSelectRepertoire}
             onExit={() => {
               setDrillTarget(null);
-              setView('home');
+              setView('studio');
             }}
+            onOpenBilling={() => openSettings('billing')}
+            onToast={pushToast}
+          />
+        ) : (
+          <HomeView
+            user={user!}
+            entitlement={entitlement!}
+            stats={stats}
+            repertoires={repertoires}
+            loading={loadingWorkspace}
+            onRefresh={refreshWorkspace}
+            onOpenBoard={() => setView('studio')}
+            onOpenRepertoire={id => {
+              handleSelectRepertoire(id);
+              setView('studio');
+            }}
+            onStartDrill={opts => {
+              setDrillTarget(opts);
+              setView('drill');
+            }}
+            onOpenSettings={() => openSettings('billing')}
             onToast={pushToast}
           />
         )}

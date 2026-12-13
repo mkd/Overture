@@ -2,7 +2,6 @@ import {
   RepertoireGraph,
   START_CANONICAL_FEN,
   applyMove,
-  toCanonicalFen,
   type BoardArrow,
   type CanonicalFen,
   type RepertoireMoveEdge,
@@ -11,22 +10,26 @@ import {
 import {
   ArrowUpDown,
   BookmarkPlus,
+  Check,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
+  Compass,
+  Copy,
   Cpu,
-  Globe,
-  GitBranch,
+  FileText,
   Play,
   Plus,
   Save,
   Trash2,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { SettingsTab } from '../components/SettingsModal';
+import { HyperionBadge } from '../components/HyperionBadge';
 import { Chessboard } from '../components/board/Chessboard';
 import { EvalBar, formatEvalScore } from '../components/board/EvalBar';
-import { HyperionBadge } from '../components/HyperionBadge';
 import { ApiError, api } from '../lib/api';
+import { REPERTOIRE_STARTERS, importStarterRepertoire } from '../lib/starters';
 import type {
   BoardOverlayArrow,
   BoardPreset,
@@ -35,16 +38,20 @@ import type {
   HyperionAnalysisResponse,
   LichessExplorerResponse,
   RepertoireDetailResponse,
+  RepertoireSummary,
 } from '../lib/types';
 
 interface StudioViewProps {
-  repertoireId: string | null;
+  repertoires: RepertoireSummary[];
+  activeRepertoireId: string | null;
+  onSelectRepertoire: (id: string | null) => void;
+  onWorkspaceChanged: () => Promise<void>;
   sandboxMode: boolean;
   boardPreset: BoardPreset;
   entitlement: EffectiveEntitlement | null;
   health: HealthResponse | null;
-  onStartDrill: (opts: { repertoireId: string; chapterId?: string }) => void;
-  onOpenSettings: () => void;
+  onStartDrill: (opts: { repertoireId?: string; chapterId?: string }) => void;
+  onOpenSettings: (tab?: SettingsTab) => void;
   onRequestAuth: () => void;
   onToast: (message: string, tone?: 'brass' | 'sage' | 'crimson') => void;
 }
@@ -57,7 +64,7 @@ interface HistoryNode {
   to?: string;
 }
 
-const NAG_OPTIONS = [
+const SYMBOL_OPTIONS = [
   { code: 1, label: '!' },
   { code: 2, label: '?' },
   { code: 3, label: '!!' },
@@ -66,7 +73,10 @@ const NAG_OPTIONS = [
 ] as const;
 
 export function StudioView({
-  repertoireId,
+  repertoires,
+  activeRepertoireId,
+  onSelectRepertoire,
+  onWorkspaceChanged,
   sandboxMode,
   boardPreset,
   entitlement,
@@ -78,11 +88,13 @@ export function StudioView({
 }: StudioViewProps) {
   const [detail, setDetail] = useState<RepertoireDetailResponse | null>(null);
   const [loading, setLoading] = useState(false);
-  const [orientation, setOrientation] = useState<Side>('white');
-  const [recordMode, setRecordMode] = useState(true);
-  const [activeTab, setActiveTab] = useState<'dag' | 'hyperion' | 'lichess'>(
-    sandboxMode ? 'lichess' : 'dag'
-  );
+
+  const initialSide =
+    repertoires.find(r => r.id === activeRepertoireId)?.side ?? 'white';
+  const [selectedSide, setSelectedSide] = useState<Side>(initialSide);
+  const [orientation, setOrientation] = useState<Side>(initialSide);
+  const [autoSave, setAutoSave] = useState(false);
+  const [activeTab, setActiveTab] = useState<'explorer' | 'hyperion' | 'notes'>('explorer');
 
   const [history, setHistory] = useState<HistoryNode[]>([{ fen: START_CANONICAL_FEN }]);
   const [cursor, setCursor] = useState(0);
@@ -90,6 +102,7 @@ export function StudioView({
   // Annotation editing for active edge
   const [commentDraft, setCommentDraft] = useState('');
   const [savingAnnotation, setSavingAnnotation] = useState(false);
+  const [savingLine, setSavingLine] = useState(false);
 
   // Chapter creation inline
   const [chapterInputOpen, setChapterInputOpen] = useState(false);
@@ -105,33 +118,54 @@ export function StudioView({
   const [lichessData, setLichessData] = useState<LichessExplorerResponse | null>(null);
   const [loadingLichess, setLoadingLichess] = useState(false);
 
-  const loadRepertoire = useCallback(async (id: string, preserveCursor = false) => {
-    setLoading(true);
-    try {
-      const data = await api.getRepertoire(id);
-      setDetail(data);
-      if (!preserveCursor) {
-        setOrientation(data.repertoire.side);
-        setHistory([{ fen: data.repertoire.startFen }]);
-        setCursor(0);
+  const skipNextResetRef = useRef<string | null>(null);
+  const savingLockRef = useRef(false);
+
+  const sideRepertoires = useMemo(
+    () => repertoires.filter(r => r.side === selectedSide),
+    [repertoires, selectedSide]
+  );
+
+  const sideStarters = useMemo(
+    () => REPERTOIRE_STARTERS.filter(s => s.id !== 'empty' && s.side === selectedSide),
+    [selectedSide]
+  );
+
+  const loadRepertoire = useCallback(
+    async (id: string, preserveCursor = false) => {
+      setLoading(true);
+      try {
+        const data = await api.getRepertoire(id);
+        setDetail(data);
+        if (!preserveCursor) {
+          setSelectedSide(data.repertoire.side);
+          setOrientation(data.repertoire.side);
+          setHistory([{ fen: data.repertoire.startFen }]);
+          setCursor(0);
+        }
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : 'Failed to load repertoire.', 'crimson');
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to load repertoire.', 'crimson');
-    } finally {
-      setLoading(false);
-    }
-  }, [onToast]);
+    },
+    [onToast]
+  );
 
   useEffect(() => {
-    if (sandboxMode || !repertoireId) {
+    if (sandboxMode || !activeRepertoireId) {
       setDetail(null);
-      setHistory([{ fen: START_CANONICAL_FEN }]);
-      setCursor(0);
-      setActiveTab('lichess');
       return;
     }
-    void loadRepertoire(repertoireId, false);
-  }, [repertoireId, sandboxMode, loadRepertoire]);
+
+    if (activeRepertoireId === skipNextResetRef.current) {
+      skipNextResetRef.current = null;
+      void loadRepertoire(activeRepertoireId, true);
+      return;
+    }
+
+    void loadRepertoire(activeRepertoireId, false);
+  }, [activeRepertoireId, sandboxMode, loadRepertoire]);
 
   const graph = useMemo(() => {
     if (!detail) return null;
@@ -171,19 +205,31 @@ export function StudioView({
     return graph.getOutgoingMoves(currentFen);
   }, [graph, currentFen]);
 
-  const transpositionParents = useMemo(() => {
-    if (!graph) return [];
-    return graph.getTranspositionParents(currentFen);
-  }, [graph, currentFen]);
+  const outgoingMoveUcis = useMemo(
+    () => new Set(outgoingMoves.map(m => m.uci)),
+    [outgoingMoves]
+  );
+
+  const hasUnsavedInCurrentLine = useMemo(() => {
+    if (sandboxMode || cursor === 0) return false;
+    for (let i = 1; i <= cursor; i++) {
+      const prev = history[i - 1];
+      const curr = history[i];
+      if (!prev || !curr?.uci) continue;
+      if (!graph || !graph.getEdge(prev.fen, curr.uci)) {
+        return true;
+      }
+    }
+    return false;
+  }, [sandboxMode, cursor, history, graph]);
 
   // Clear stale Hyperion result when position changes
   useEffect(() => {
     setAnalysis(prev => (prev?.canonicalFen === currentFen ? prev : null));
   }, [currentFen]);
 
-  // Fetch Lichess Explorer when tab is open
+  // Always fetch Lichess Explorer for the current board position
   useEffect(() => {
-    if (activeTab !== 'lichess') return;
     let cancelled = false;
     setLoadingLichess(true);
     const timer = setTimeout(() => {
@@ -198,13 +244,13 @@ export function StudioView({
         .finally(() => {
           if (!cancelled) setLoadingLichess(false);
         });
-    }, 150);
+    }, 120);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [activeTab, currentFen, lichessSource]);
+  }, [currentFen, lichessSource]);
 
   // Keyboard navigation
   useEffect(() => {
@@ -231,6 +277,115 @@ export function StudioView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [history.length]);
 
+  const ensureRepertoireForSide = useCallback(
+    async (side: Side): Promise<{ id: string; name: string; existingMoves: RepertoireMoveEdge[] }> => {
+      if (detail && detail.repertoire.side === side) {
+        return {
+          id: detail.repertoire.id,
+          name: detail.repertoire.name,
+          existingMoves: detail.moves,
+        };
+      }
+
+      const existing = repertoires.find(r => r.side === side);
+      if (existing) {
+        const fetched = await api.getRepertoire(existing.id);
+        skipNextResetRef.current = existing.id;
+        onSelectRepertoire(existing.id);
+        return {
+          id: existing.id,
+          name: existing.name,
+          existingMoves: fetched.moves,
+        };
+      }
+
+      const defaultName = side === 'white' ? 'White Repertoire' : 'Black Repertoire';
+      const created = await api.createRepertoire({ name: defaultName, side });
+      skipNextResetRef.current = created.repertoire.id;
+      onSelectRepertoire(created.repertoire.id);
+      return {
+        id: created.repertoire.id,
+        name: created.repertoire.name,
+        existingMoves: [],
+      };
+    },
+    [detail, repertoires, onSelectRepertoire]
+  );
+
+  const saveHistoryPath = useCallback(
+    async (targetHistory: HistoryNode[], targetCursor: number, quiet = false) => {
+      if (sandboxMode) {
+        onRequestAuth();
+        return;
+      }
+      if (targetCursor <= 0 || savingLockRef.current) return;
+
+      savingLockRef.current = true;
+      setSavingLine(true);
+      try {
+        const ensured = await ensureRepertoireForSide(selectedSide);
+        const existingKeys = new Set(ensured.existingMoves.map(m => `${m.fromFen}|${m.uci}`));
+        const outgoingCount = new Map<string, number>();
+        for (const m of ensured.existingMoves) {
+          outgoingCount.set(m.fromFen, (outgoingCount.get(m.fromFen) ?? 0) + 1);
+        }
+
+        let added = 0;
+        for (let i = 1; i <= targetCursor; i++) {
+          const prev = targetHistory[i - 1];
+          const curr = targetHistory[i];
+          if (!prev || !curr?.uci) continue;
+          const key = `${prev.fen}|${curr.uci}`;
+          if (!existingKeys.has(key)) {
+            const priority = outgoingCount.get(prev.fen) ?? 0;
+            await api.addMove(ensured.id, {
+              fromFen: prev.fen,
+              move: curr.uci,
+              priority,
+            });
+            existingKeys.add(key);
+            outgoingCount.set(prev.fen, priority + 1);
+            added++;
+          }
+        }
+
+        await loadRepertoire(ensured.id, true);
+        await onWorkspaceChanged();
+
+        if (!quiet) {
+          if (added === 1) {
+            const lastSan = targetHistory[targetCursor]?.san ?? 'move';
+            onToast(`Added ${lastSan} to ${ensured.name}.`, 'sage');
+          } else if (added > 1) {
+            onToast(`Saved ${added} moves to ${ensured.name}.`, 'sage');
+          } else {
+            onToast('Already in your repertoire.', 'brass');
+          }
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 402) {
+          onToast(err.message, 'brass');
+          onOpenSettings('billing');
+        } else {
+          onToast(err instanceof Error ? err.message : 'Failed to save move.', 'crimson');
+        }
+      } finally {
+        savingLockRef.current = false;
+        setSavingLine(false);
+      }
+    },
+    [
+      sandboxMode,
+      onRequestAuth,
+      ensureRepertoireForSide,
+      selectedSide,
+      loadRepertoire,
+      onWorkspaceChanged,
+      onToast,
+      onOpenSettings,
+    ]
+  );
+
   const playMoveInput = useCallback(
     async (
       moveInput: string | { from: string; to: string; promotion?: 'q' | 'r' | 'b' | 'n' },
@@ -247,70 +402,67 @@ export function StudioView({
         to: played.uci.slice(2, 4),
       };
 
-      setHistory(prev => {
-        const sliced = prev.slice(0, cursor + 1);
-        return [...sliced, nextNode];
-      });
-      setCursor(cursor + 1);
+      const nextHistory = [...history.slice(0, cursor + 1), nextNode];
+      const nextCursor = cursor + 1;
+      setHistory(nextHistory);
+      setCursor(nextCursor);
 
-      if (!sandboxMode && detail && (recordMode || forceSave)) {
-        const alreadySaved = graph?.getEdge(played.fromFen, played.uci);
-        if (!alreadySaved) {
-          try {
-            await api.addMove(detail.repertoire.id, {
-              fromFen: played.fromFen,
-              move: played.uci,
-              priority: graph ? graph.getOutgoingMoves(played.fromFen).length : 0,
-            });
-            await loadRepertoire(detail.repertoire.id, true);
-          } catch (err) {
-            if (err instanceof ApiError && err.status === 402) {
-              onToast(err.message, 'brass');
-              onOpenSettings();
-            } else {
-              onToast(err instanceof Error ? err.message : 'Failed to save move.', 'crimson');
-            }
-          }
-        }
+      if (!sandboxMode && (autoSave || forceSave)) {
+        await saveHistoryPath(nextHistory, nextCursor, autoSave && !forceSave);
       }
     },
-    [
-      currentFen,
-      cursor,
-      sandboxMode,
-      detail,
-      recordMode,
-      graph,
-      loadRepertoire,
-      onToast,
-      onOpenSettings,
-    ]
+    [currentFen, history, cursor, sandboxMode, autoSave, saveHistoryPath]
   );
 
-  const handleSaveCurrentLine = async () => {
-    if (sandboxMode || !detail || !graph || history.length <= 1) return;
-    let added = 0;
+  const handleSwitchSide = (side: Side) => {
+    setSelectedSide(side);
+    setOrientation(side);
+    setHistory([{ fen: START_CANONICAL_FEN }]);
+    setCursor(0);
+    setAnalysis(null);
+
+    if (sandboxMode) return;
+
+    const match = repertoires.find(r => r.side === side);
+    onSelectRepertoire(match?.id ?? null);
+    if (!match) {
+      setDetail(null);
+    }
+  };
+
+  const handleQuickLoadStarter = async (starterId: string) => {
+    if (sandboxMode) {
+      onRequestAuth();
+      return;
+    }
+    setLoading(true);
     try {
-      for (let i = 1; i <= cursor; i++) {
-        const prev = history[i - 1];
-        const curr = history[i];
-        if (!prev || !curr?.uci) continue;
-        if (!graph.getEdge(prev.fen, curr.uci)) {
-          await api.addMove(detail.repertoire.id, {
-            fromFen: prev.fen,
-            move: curr.uci,
-          });
-          added++;
-        }
-      }
-      if (added > 0) {
-        await loadRepertoire(detail.repertoire.id, true);
-        onToast(`Saved ${added} move(s) to repertoire.`, 'sage');
-      } else {
-        onToast('All moves in this line are already saved.', 'brass');
-      }
+      const result = await importStarterRepertoire(starterId, repertoires, detail?.repertoire.id);
+      if (!result) return;
+      setSelectedSide(result.side);
+      setOrientation(result.side);
+      onSelectRepertoire(result.repertoireId);
+      await loadRepertoire(result.repertoireId, false);
+      await onWorkspaceChanged();
+      onToast(`Loaded ${result.label}.`, 'sage');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to save line.', 'crimson');
+      if (err instanceof ApiError && err.status === 402) {
+        onToast(err.message, 'brass');
+        onOpenSettings('billing');
+      } else {
+        onToast(err instanceof Error ? err.message : 'Failed to load opening.', 'crimson');
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCopyFen = async () => {
+    try {
+      await navigator.clipboard.writeText(currentFen);
+      onToast('Position FEN copied.', 'sage');
+    } catch {
+      onToast('Could not copy to clipboard.', 'crimson');
     }
   };
 
@@ -330,7 +482,7 @@ export function StudioView({
     }
   };
 
-  const handleToggleNag = async (code: number) => {
+  const handleToggleSymbol = async (code: number) => {
     if (!detail || !activeEdge) return;
     const current = activeEdge.nags ?? [];
     const next = current.includes(code) ? current.filter(n => n !== code) : [...current, code];
@@ -338,7 +490,7 @@ export function StudioView({
       await api.updateMove(detail.repertoire.id, activeEdge.id, { nags: next });
       await loadRepertoire(detail.repertoire.id, true);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to update NAG.', 'crimson');
+      onToast(err instanceof Error ? err.message : 'Failed to update symbol.', 'crimson');
     }
   };
 
@@ -362,7 +514,8 @@ export function StudioView({
     try {
       await api.deleteMove(detail.repertoire.id, edgeId);
       await loadRepertoire(detail.repertoire.id, true);
-      onToast('Move removed from repertoire.', 'brass');
+      await onWorkspaceChanged();
+      onToast('Move removed.', 'brass');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Delete failed.', 'crimson');
     }
@@ -384,15 +537,16 @@ export function StudioView({
       setChapterTitle('');
       setChapterInputOpen(false);
       await loadRepertoire(detail.repertoire.id, true);
-      onToast('Chapter bookmarked.', 'sage');
+      await onWorkspaceChanged();
+      onToast('Bookmark saved.', 'sage');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to create chapter.', 'crimson');
+      onToast(err instanceof Error ? err.message : 'Failed to create bookmark.', 'crimson');
     }
   };
 
   const runHyperion = async (mode: 'quick' | 'deep') => {
     if (sandboxMode) {
-      onToast('Sign in to run server-side Hyperion analysis.', 'brass');
+      onToast('Sign in to run Hyperion analysis.', 'brass');
       onRequestAuth();
       return;
     }
@@ -408,7 +562,7 @@ export function StudioView({
     } catch (err) {
       if (err instanceof ApiError && err.status === 402) {
         onToast(err.message, 'brass');
-        onOpenSettings();
+        onOpenSettings('billing');
       } else {
         onToast(err instanceof Error ? err.message : 'Hyperion analysis failed.', 'crimson');
       }
@@ -422,8 +576,7 @@ export function StudioView({
     for (const arrow of activeEdge?.arrows ?? []) {
       out.push(arrow);
     }
-    // Highlight outgoing repertoire candidate moves delicately in sage/brass when on DAG tab
-    if (activeTab === 'dag') {
+    if (activeTab === 'explorer') {
       outgoingMoves.slice(0, 2).forEach((edge, idx) => {
         out.push({
           from: edge.uci.slice(0, 2),
@@ -443,6 +596,12 @@ export function StudioView({
   }, [activeEdge?.arrows, activeTab, outgoingMoves, showEngineArrow, analysis?.bestMoveUci]);
 
   const primaryEvalLine = analysis?.lines[0] ?? null;
+  const activeRepDisplayName =
+    detail &&
+    detail.repertoire.name !== 'White Repertoire' &&
+    detail.repertoire.name !== 'Black Repertoire'
+      ? detail.repertoire.name
+      : null;
 
   return (
     <div className="studio-layout">
@@ -459,7 +618,7 @@ export function StudioView({
                 : null
             }
             arrows={boardArrows}
-            onMove={m => void playMoveInput(m)}
+            onMove={m => void playMoveInput(m, false)}
             onToggleArrow={!sandboxMode && activeEdge ? a => void handleToggleArrow(a) : undefined}
           />
         </div>
@@ -501,31 +660,43 @@ export function StudioView({
             >
               <ArrowUpDown size={15} />
             </button>
+            <button
+              type="button"
+              className="icon-btn"
+              title="Copy position FEN"
+              onClick={() => void handleCopyFen()}
+            >
+              <Copy size={14} />
+            </button>
           </div>
 
-          {!sandboxMode && detail ? (
-            <div className="transport-group">
-              <button
-                type="button"
-                className={`btn btn-sm btn-pill ${recordMode ? 'btn-primary' : ''}`}
-                onClick={() => setRecordMode(r => !r)}
-              >
-                {recordMode ? 'Recording Moves' : 'Explore Only'}
-              </button>
-              {!recordMode && cursor > 0 && (
+          {!sandboxMode ? (
+            <div className="transport-group" style={{ gap: 6 }}>
+              {hasUnsavedInCurrentLine && !autoSave && (
                 <button
                   type="button"
-                  className="btn btn-sm btn-pill"
-                  onClick={() => void handleSaveCurrentLine()}
+                  className="btn btn-sm btn-primary btn-pill"
+                  disabled={savingLine}
+                  onClick={() => void saveHistoryPath(history, cursor)}
                 >
-                  <Save size={13} />
-                  Save Line
+                  <Plus size={13} />
+                  {savingLine
+                    ? 'Saving…'
+                    : `Save to ${selectedSide === 'white' ? 'White' : 'Black'}`}
                 </button>
               )}
+              <button
+                type="button"
+                className={`btn btn-sm btn-pill ${autoSave ? 'btn-primary' : ''}`}
+                title="Automatically add played moves to your repertoire"
+                onClick={() => setAutoSave(v => !v)}
+              >
+                {autoSave ? 'Auto-save ON' : 'Auto-save OFF'}
+              </button>
             </div>
           ) : (
             <button type="button" className="btn btn-sm btn-pill btn-primary" onClick={onRequestAuth}>
-              Sign in to Save & Drill
+              Sign In to Save
             </button>
           )}
         </div>
@@ -533,58 +704,74 @@ export function StudioView({
 
       <div className="study-rail">
         <div className="study-header">
-          <div>
-            <div style={{ fontSize: 16, fontWeight: 600 }}>
-              {sandboxMode ? 'Sandbox Analysis Board' : detail?.repertoire.name || 'Loading…'}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <div className="side-toggle" role="group" aria-label="Repertoire side">
+              <button
+                type="button"
+                className={`side-toggle-btn ${selectedSide === 'white' ? 'active' : ''}`}
+                onClick={() => handleSwitchSide('white')}
+              >
+                <span aria-hidden="true">♔</span>
+                White
+              </button>
+              <button
+                type="button"
+                className={`side-toggle-btn ${selectedSide === 'black' ? 'active' : ''}`}
+                onClick={() => handleSwitchSide('black')}
+              >
+                <span aria-hidden="true">♚</span>
+                Black
+              </button>
             </div>
-            <div className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-              {currentFen}
-            </div>
+
+            {!sandboxMode && sideRepertoires.length > 1 ? (
+              <select
+                className="select select-compact"
+                aria-label="Select repertoire"
+                value={detail?.repertoire.id ?? sideRepertoires[0]?.id ?? ''}
+                onChange={e => onSelectRepertoire(e.target.value)}
+              >
+                {sideRepertoires.map(rep => (
+                  <option key={rep.id} value={rep.id}>
+                    {rep.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              !sandboxMode &&
+              activeRepDisplayName && (
+                <span className="badge">{activeRepDisplayName}</span>
+              )
+            )}
           </div>
 
-          {!sandboxMode && detail && (
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              onClick={() => onStartDrill({ repertoireId: detail.repertoire.id })}
-            >
-              <Play size={13} />
-              Drill Line
-            </button>
-          )}
-        </div>
-
-        <div className="segmented-tabs">
           {!sandboxMode && (
             <button
               type="button"
-              className={`segmented-tab ${activeTab === 'dag' ? 'active' : ''}`}
-              onClick={() => setActiveTab('dag')}
+              className="btn btn-sm btn-primary"
+              onClick={() =>
+                onStartDrill(detail ? { repertoireId: detail.repertoire.id } : {})
+              }
             >
-              <GitBranch size={14} />
-              Repertoire
+              <Play size={13} />
+              Practice
             </button>
           )}
-          <button
-            type="button"
-            className={`segmented-tab ${activeTab === 'hyperion' ? 'active' : ''}`}
-            onClick={() => setActiveTab('hyperion')}
-          >
-            <Cpu size={14} />
-            Hyperion
-          </button>
-          <button
-            type="button"
-            className={`segmented-tab ${activeTab === 'lichess' ? 'active' : ''}`}
-            onClick={() => setActiveTab('lichess')}
-          >
-            <Globe size={14} />
-            Lichess
-          </button>
         </div>
 
-        <div className="study-body">
-          {/* Move breadcrumb */}
+        <div className="study-trail">
+          <div className="opening-title-row">
+            {lichessData?.data.opening ? (
+              <span className="opening-name-label">
+                {lichessData.data.opening.eco} · {lichessData.data.opening.name}
+              </span>
+            ) : (
+              <span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
+                {cursor === 0 ? 'Starting Position' : `Move ${Math.ceil(cursor / 2)}`}
+              </span>
+            )}
+          </div>
+
           <div className="breadcrumb-line">
             <button
               type="button"
@@ -608,76 +795,221 @@ export function StudioView({
               );
             })}
           </div>
+        </div>
 
-          {activeTab === 'dag' && !sandboxMode && detail && (
-            <>
-              {transpositionParents.length > 1 && (
-                <div className="badge badge-brass">
-                  Transposition · Unified from {transpositionParents.length} incoming move orders
-                </div>
-              )}
-
-              {/* Chapters bar */}
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                {detail.chapters.map(ch => (
-                  <button
-                    key={ch.id}
-                    type="button"
-                    className={`btn btn-sm btn-pill ${ch.entryFen === currentFen ? 'btn-primary' : ''}`}
-                    onClick={() => {
-                      setHistory([{ fen: ch.entryFen }]);
-                      setCursor(0);
-                    }}
-                  >
-                    {ch.name}
-                  </button>
-                ))}
+        {/* Slim 1-line Hyperion quick evaluation bar */}
+        <div className="hyperion-strip">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+            {primaryEvalLine ? (
+              <>
+                <span className="badge badge-brass tabular">
+                  {formatEvalScore(primaryEvalLine)}
+                </span>
+                <span className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                  d{analysis?.depth}
+                </span>
                 <button
                   type="button"
-                  className="btn btn-sm btn-pill"
-                  onClick={() => setChapterInputOpen(o => !o)}
+                  className="hyperion-pv-btn tabular"
+                  title="Play top Hyperion suggestion"
+                  onClick={() => {
+                    const first = primaryEvalLine.pvUci[0];
+                    if (first) void playMoveInput(first, false);
+                  }}
                 >
-                  <BookmarkPlus size={13} />
-                  Bookmark Position
+                  {primaryEvalLine.pvSan.slice(0, 4).join(' ')}
                 </button>
-              </div>
+              </>
+            ) : (
+              <HyperionBadge version={health?.hyperion.version ?? 'Hyperion'} compact />
+            )}
+          </div>
 
-              {chapterInputOpen && (
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <input
-                    className="input"
-                    placeholder="Chapter title (e.g. Tabiya 6.Be3)"
-                    value={chapterTitle}
-                    onChange={e => setChapterTitle(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => void handleCreateChapter()}
-                  >
-                    <Plus size={14} />
-                    Save
-                  </button>
+          <div style={{ display: 'inline-flex', gap: 6, flexShrink: 0 }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={analyzing}
+              onClick={() => void runHyperion('quick')}
+            >
+              {analyzing ? '…' : 'Quick'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={analyzing}
+              onClick={() => void runHyperion('deep')}
+            >
+              Deep
+            </button>
+          </div>
+        </div>
+
+        <div className="segmented-tabs">
+          <button
+            type="button"
+            className={`segmented-tab ${activeTab === 'explorer' ? 'active' : ''}`}
+            onClick={() => setActiveTab('explorer')}
+          >
+            <Compass size={14} />
+            Explorer
+          </button>
+          <button
+            type="button"
+            className={`segmented-tab ${activeTab === 'hyperion' ? 'active' : ''}`}
+            onClick={() => setActiveTab('hyperion')}
+          >
+            <Cpu size={14} />
+            Engine
+          </button>
+          <button
+            type="button"
+            className={`segmented-tab ${activeTab === 'notes' ? 'active' : ''}`}
+            onClick={() => setActiveTab('notes')}
+          >
+            <FileText size={14} />
+            Notes
+          </button>
+        </div>
+
+        <div className="study-body">
+          {activeTab === 'explorer' && (
+            <>
+              {!sandboxMode && (
+                <div>
+                  <div className="explorer-section-header">
+                    <span>
+                      Your Moves ({outgoingMoves.length})
+                    </span>
+                    {hasUnsavedInCurrentLine && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={savingLine}
+                        onClick={() => void saveHistoryPath(history, cursor)}
+                      >
+                        <Plus size={12} />
+                        Save line
+                      </button>
+                    )}
+                  </div>
+
+                  {loading && !detail ? (
+                    <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
+                      Loading your moves…
+                    </div>
+                  ) : outgoingMoves.length > 0 ? (
+                    <div className="move-list">
+                      {outgoingMoves.map((edge, idx) => {
+                        const card = cardByEdge.get(`${edge.fromFen}|${edge.uci}`);
+                        const statusLabel =
+                          card && card.state === 'review' && card.stability >= 7
+                            ? 'Mastered'
+                            : card && card.reps > 0
+                              ? 'Practicing'
+                              : null;
+
+                        return (
+                          <div key={edge.id} className="move-row">
+                            <button
+                              type="button"
+                              className="move-row-main"
+                              onClick={() => void playMoveInput(edge.uci, false)}
+                            >
+                              <span className="tabular" style={{ fontWeight: 600, minWidth: 46 }}>
+                                {edge.san}
+                              </span>
+                              {idx === 0 && <span className="badge badge-brass">Main</span>}
+                              {statusLabel && (
+                                <span
+                                  className={`badge ${
+                                    statusLabel === 'Mastered' ? 'badge-sage' : ''
+                                  }`}
+                                >
+                                  {statusLabel}
+                                </span>
+                              )}
+                              {edge.comment && (
+                                <span
+                                  style={{
+                                    fontSize: 12,
+                                    color: 'var(--text-secondary)',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                    maxWidth: 180,
+                                  }}
+                                >
+                                  {edge.comment}
+                                </span>
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              title="Remove move"
+                              onClick={() => void handleDeleteEdge(edge.id)}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : !detail || detail.moves.length === 0 ? (
+                    <div className="starter-empty-strip">
+                      <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                        Play moves on the board, click <strong style={{ color: 'var(--text-primary)' }}>+</strong> below, or load a starter:
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                        {sideStarters.map(st => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            className="btn btn-sm btn-pill"
+                            onClick={() => void handleQuickLoadStarter(st.id)}
+                          >
+                            <Plus size={12} />
+                            {st.label.replace(/\s*\((White|Black)\)$/, '')}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                      End of your saved line — play on the board or click + below.
+                    </div>
+                  )}
                 </div>
               )}
 
               <div>
-                <div
-                  style={{
-                    fontSize: 12,
-                    color: 'var(--text-secondary)',
-                    marginBottom: 8,
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                  }}
-                >
-                  <span>Candidate Moves ({outgoingMoves.length})</span>
-                  <span>{recordMode ? 'Play on board to record' : 'Explore mode'}</span>
+                <div className="explorer-section-header">
+                  <span>Opening Explorer</span>
+                  <div style={{ display: 'inline-flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className={`btn btn-sm btn-pill ${lichessSource === 'masters' ? 'btn-primary' : ''}`}
+                      onClick={() => setLichessSource('masters')}
+                    >
+                      Masters
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm btn-pill ${lichessSource === 'lichess' ? 'btn-primary' : ''}`}
+                      onClick={() => setLichessSource('lichess')}
+                    >
+                      Club
+                    </button>
+                  </div>
                 </div>
 
-                {loading && !detail ? (
-                  <div style={{ color: 'var(--text-secondary)' }}>Loading graph…</div>
-                ) : outgoingMoves.length === 0 ? (
+                {loadingLichess && !lichessData ? (
+                  <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
+                    Loading explorer moves…
+                  </div>
+                ) : !lichessData || lichessData.data.moves.length === 0 ? (
                   <div
                     style={{
                       padding: 14,
@@ -687,137 +1019,119 @@ export function StudioView({
                       fontSize: 13,
                     }}
                   >
-                    End of line — make a move on the chessboard or consult Hyperion / Lichess to
-                    extend this branch.
+                    No recorded games from this position.
                   </div>
                 ) : (
                   <div className="move-list">
-                    {outgoingMoves.map((edge, idx) => {
-                      const card = cardByEdge.get(`${edge.fromFen}|${edge.uci}`);
+                    {lichessData.data.moves.slice(0, 10).map(move => {
+                      const total = move.white + move.draws + move.black;
+                      const wPct = total ? (move.white / total) * 100 : 0;
+                      const dPct = total ? (move.draws / total) * 100 : 0;
+                      const bPct = total ? (move.black / total) * 100 : 0;
+                      const inRep = !sandboxMode && outgoingMoveUcis.has(move.uci);
+
                       return (
-                        <div key={edge.id} className="move-row">
+                        <div key={move.uci} className="move-row">
                           <button
                             type="button"
                             className="move-row-main"
-                            onClick={() => void playMoveInput(edge.uci, false)}
+                            onClick={() => void playMoveInput(move.uci, false)}
                           >
-                            <span className="tabular" style={{ fontWeight: 600, minWidth: 46 }}>
-                              {edge.san}
+                            <span
+                              className="tabular"
+                              style={{ fontWeight: 600, minWidth: 46, textAlign: 'left' }}
+                            >
+                              {move.san}
                             </span>
-                            {idx === 0 && <span className="badge badge-brass">Main</span>}
-                            {card && (
-                              <span
-                                className={`badge ${
-                                  card.state === 'review' && card.stability >= 7
-                                    ? 'badge-sage'
-                                    : ''
-                                }`}
-                              >
-                                {card.state}
-                              </span>
-                            )}
-                            {edge.comment && (
-                              <span
-                                style={{
-                                  fontSize: 12,
-                                  color: 'var(--text-secondary)',
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                  whiteSpace: 'nowrap',
-                                  maxWidth: 180,
-                                }}
-                              >
-                                {edge.comment}
-                              </span>
-                            )}
+                            <span
+                              className="tabular"
+                              style={{ fontSize: 12, color: 'var(--text-secondary)', flex: 1 }}
+                            >
+                              {total.toLocaleString()}
+                            </span>
+                            <div style={{ width: 96, flexShrink: 0 }}>
+                              <div className="wdl-strip">
+                                <div className="wdl-w" style={{ width: `${wPct}%` }} />
+                                <div className="wdl-d" style={{ width: `${dPct}%` }} />
+                                <div className="wdl-l" style={{ width: `${bPct}%` }} />
+                              </div>
+                            </div>
                           </button>
 
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            title="Delete move from repertoire"
-                            onClick={() => void handleDeleteEdge(edge.id)}
-                          >
-                            <Trash2 size={13} />
-                          </button>
+                          {!sandboxMode &&
+                            (inRep ? (
+                              <span
+                                className="explorer-in-rep"
+                                title="Saved in your repertoire"
+                                aria-label="In repertoire"
+                              >
+                                <Check size={14} />
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="explorer-add-btn"
+                                title={`Add ${move.san} to repertoire`}
+                                disabled={savingLine}
+                                onClick={() => void playMoveInput(move.uci, true)}
+                              >
+                                <Plus size={14} />
+                              </button>
+                            ))}
                         </div>
                       );
                     })}
                   </div>
                 )}
               </div>
-
-              {activeEdge && (
-                <div
-                  style={{
-                    borderTop: '1px solid var(--border-hairline)',
-                    paddingTop: 14,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 10,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span className="field-label">
-                      Annotation for <strong className="tabular">{activeEdge.san}</strong> (right-drag board for arrows)
-                    </span>
-                    <div style={{ display: 'flex', gap: 4 }}>
-                      {NAG_OPTIONS.map(nag => {
-                        const active = activeEdge.nags?.includes(nag.code);
-                        return (
-                          <button
-                            key={nag.code}
-                            type="button"
-                            className={`btn btn-sm ${active ? 'btn-primary' : ''}`}
-                            onClick={() => void handleToggleNag(nag.code)}
-                          >
-                            {nag.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <textarea
-                    className="textarea"
-                    rows={3}
-                    placeholder="Add strategic idea, pawn structure plan, or tactical reminder…"
-                    value={commentDraft}
-                    onChange={e => setCommentDraft(e.target.value)}
-                  />
-                  <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={savingAnnotation}
-                      onClick={() => void handleSaveComment()}
-                    >
-                      <Save size={13} />
-                      {savingAnnotation ? 'Saving…' : 'Save Note'}
-                    </button>
-                  </div>
-                </div>
-              )}
             </>
           )}
 
           {activeTab === 'hyperion' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
-                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-secondary)' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontSize: 12,
+                    color: 'var(--text-secondary)',
+                  }}
+                >
                   <HyperionBadge version={health?.hyperion.version ?? 'Hyperion'} />
                   {entitlement && !entitlement.isPro && (
-                    <span>{entitlement.quickAnalysesRemainingToday ?? 0} quick left today · {entitlement.creditsBalance} deep credits</span>
+                    <span>
+                      {entitlement.quickAnalysesRemainingToday ?? 0} quick left ·{' '}
+                      {entitlement.creditsBalance} credits
+                    </span>
                   )}
                 </div>
 
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-secondary)' }}>
+                <label
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontSize: 12,
+                    color: 'var(--text-secondary)',
+                  }}
+                >
                   <input
                     type="checkbox"
                     checked={showEngineArrow}
                     onChange={e => setShowEngineArrow(e.target.checked)}
                   />
-                  Arrow
+                  Show arrow
                 </label>
               </div>
 
@@ -828,7 +1142,7 @@ export function StudioView({
                   disabled={analyzing}
                   onClick={() => void runHyperion('quick')}
                 >
-                  {analyzing ? 'Analyzing…' : 'Quick Check (d16)'}
+                  {analyzing ? 'Analyzing…' : 'Quick Analysis'}
                 </button>
                 <button
                   type="button"
@@ -836,22 +1150,22 @@ export function StudioView({
                   disabled={analyzing}
                   onClick={() => void runHyperion('deep')}
                 >
-                  Deep MultiPV (d22 · 3 PV)
+                  Deep Analysis
                 </button>
               </div>
 
               {analysis ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <span className="badge badge-brass tabular">depth {analysis.depth}</span>
+                    <span className="badge badge-brass tabular">Depth {analysis.depth}</span>
                     <span className={`badge ${analysis.cached ? 'badge-sage' : ''}`}>
-                      {analysis.cached ? 'Cached (<10ms)' : 'Live Search'}
+                      {analysis.cached ? 'Cached' : 'Live'}
                     </span>
                     {analysis.wdlWhite && (
                       <span className="badge tabular">
-                        WDL {(analysis.wdlWhite.win / 10).toFixed(1)}% /{' '}
-                        {(analysis.wdlWhite.draw / 10).toFixed(1)}% /{' '}
-                        {(analysis.wdlWhite.loss / 10).toFixed(1)}%
+                        W {(analysis.wdlWhite.win / 10).toFixed(0)}% · D{' '}
+                        {(analysis.wdlWhite.draw / 10).toFixed(0)}% · B{' '}
+                        {(analysis.wdlWhite.loss / 10).toFixed(0)}%
                       </span>
                     )}
                   </div>
@@ -865,27 +1179,55 @@ export function StudioView({
                   )}
 
                   <div className="move-list">
-                    {analysis.lines.map(line => (
-                      <button
-                        key={line.multipv}
-                        type="button"
-                        className="move-row"
-                        style={{ textAlign: 'left', width: '100%' }}
-                        onClick={() => {
-                          const first = line.pvUci[0];
-                          if (first) void playMoveInput(first, false);
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          <span className="badge badge-brass tabular" style={{ minWidth: 52, justifyContent: 'center' }}>
-                            {formatEvalScore(line)}
-                          </span>
-                          <span className="tabular" style={{ fontSize: 13 }}>
-                            {line.pvSan.slice(0, 8).join(' ')}
-                          </span>
+                    {analysis.lines.map(line => {
+                      const firstUci = line.pvUci[0];
+                      const firstSan = line.pvSan[0];
+                      const inRep = Boolean(!sandboxMode && firstUci && outgoingMoveUcis.has(firstUci));
+
+                      return (
+                        <div key={line.multipv} className="move-row">
+                          <button
+                            type="button"
+                            className="move-row-main"
+                            onClick={() => {
+                              if (firstUci) void playMoveInput(firstUci, false);
+                            }}
+                          >
+                            <span
+                              className="badge badge-brass tabular"
+                              style={{ minWidth: 52, justifyContent: 'center' }}
+                            >
+                              {formatEvalScore(line)}
+                            </span>
+                            <span className="tabular" style={{ fontSize: 13 }}>
+                              {line.pvSan.slice(0, 8).join(' ')}
+                            </span>
+                          </button>
+
+                          {!sandboxMode &&
+                            firstUci &&
+                            (inRep ? (
+                              <span
+                                className="explorer-in-rep"
+                                title="Saved in your repertoire"
+                                aria-label="In repertoire"
+                              >
+                                <Check size={14} />
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="explorer-add-btn"
+                                title={firstSan ? `Add ${firstSan} to repertoire` : 'Add to repertoire'}
+                                disabled={savingLine}
+                                onClick={() => void playMoveInput(firstUci, true)}
+                              >
+                                <Plus size={14} />
+                              </button>
+                            ))}
                         </div>
-                      </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               ) : (
@@ -898,44 +1240,15 @@ export function StudioView({
                     fontSize: 13,
                   }}
                 >
-                  Run Quick or Deep MultiPV analysis on this position using server-side Hyperion.
+                  Run Quick or Deep analysis on this position with Hyperion.
                 </div>
               )}
             </div>
           )}
 
-          {activeTab === 'lichess' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <div style={{ display: 'inline-flex', gap: 6 }}>
-                  <button
-                    type="button"
-                    className={`btn btn-sm btn-pill ${lichessSource === 'masters' ? 'btn-primary' : ''}`}
-                    onClick={() => setLichessSource('masters')}
-                  >
-                    Masters
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn btn-sm btn-pill ${lichessSource === 'lichess' ? 'btn-primary' : ''}`}
-                    onClick={() => setLichessSource('lichess')}
-                  >
-                    Lichess Club
-                  </button>
-                </div>
-
-                {lichessData?.data.opening && (
-                  <span className="badge badge-brass">
-                    {lichessData.data.opening.eco} · {lichessData.data.opening.name}
-                  </span>
-                )}
-              </div>
-
-              {loadingLichess && !lichessData ? (
-                <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
-                  Querying Lichess Opening Explorer…
-                </div>
-              ) : !lichessData || lichessData.data.moves.length === 0 ? (
+          {activeTab === 'notes' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {sandboxMode ? (
                 <div
                   style={{
                     padding: 14,
@@ -943,45 +1256,145 @@ export function StudioView({
                     background: 'var(--surface-secondary)',
                     color: 'var(--text-secondary)',
                     fontSize: 13,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 10,
                   }}
                 >
-                  No recorded master games from this position.
+                  <span>Sign in to bookmark positions and save notes.</span>
+                  <button type="button" className="btn btn-sm btn-primary" onClick={onRequestAuth}>
+                    Sign In
+                  </button>
                 </div>
               ) : (
-                <div className="move-list">
-                  {lichessData.data.moves.slice(0, 10).map(move => {
-                    const total = move.white + move.draws + move.black;
-                    const wPct = total ? (move.white / total) * 100 : 0;
-                    const dPct = total ? (move.draws / total) * 100 : 0;
-                    const bPct = total ? (move.black / total) * 100 : 0;
-                    return (
+                <>
+                  {detail && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                      {detail.chapters.map(ch => (
+                        <button
+                          key={ch.id}
+                          type="button"
+                          className={`btn btn-sm btn-pill ${ch.entryFen === currentFen ? 'btn-primary' : ''}`}
+                          onClick={() => {
+                            setHistory([{ fen: ch.entryFen }]);
+                            setCursor(0);
+                          }}
+                        >
+                          {ch.name}
+                        </button>
+                      ))}
                       <button
-                        key={move.uci}
                         type="button"
-                        className="move-row"
-                        style={{ width: '100%' }}
-                        onClick={() => void playMoveInput(move.uci, false)}
+                        className="btn btn-sm btn-pill"
+                        onClick={() => setChapterInputOpen(o => !o)}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          <span className="tabular" style={{ fontWeight: 600, minWidth: 46, textAlign: 'left' }}>
-                            {move.san}
-                          </span>
-                          <span className="tabular" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                            {total.toLocaleString()}
-                          </span>
-                        </div>
-
-                        <div style={{ width: 120 }}>
-                          <div className="wdl-strip">
-                            <div className="wdl-w" style={{ width: `${wPct}%` }} />
-                            <div className="wdl-d" style={{ width: `${dPct}%` }} />
-                            <div className="wdl-l" style={{ width: `${bPct}%` }} />
-                          </div>
-                        </div>
+                        <BookmarkPlus size={13} />
+                        Bookmark Position
                       </button>
-                    );
-                  })}
-                </div>
+                    </div>
+                  )}
+
+                  {chapterInputOpen && detail && (
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <input
+                        className="input"
+                        placeholder="Bookmark title (e.g. Tabiya 6.Be3)"
+                        value={chapterTitle}
+                        onChange={e => setChapterTitle(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => void handleCreateChapter()}
+                      >
+                        <Plus size={14} />
+                        Save
+                      </button>
+                    </div>
+                  )}
+
+                  {activeEdge ? (
+                    <div
+                      style={{
+                        borderTop: '1px solid var(--border-hairline)',
+                        paddingTop: 14,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                        <span className="field-label">
+                          Note for <strong className="tabular">{activeEdge.san}</strong> · right-drag board for arrows
+                        </span>
+                        <div style={{ display: 'flex', gap: 4 }}>
+                          {SYMBOL_OPTIONS.map(sym => {
+                            const active = activeEdge.nags?.includes(sym.code);
+                            return (
+                              <button
+                                key={sym.code}
+                                type="button"
+                                className={`btn btn-sm ${active ? 'btn-primary' : ''}`}
+                                onClick={() => void handleToggleSymbol(sym.code)}
+                              >
+                                {sym.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <textarea
+                        className="textarea"
+                        rows={4}
+                        placeholder="Add strategic ideas, plans, or reminders for this move…"
+                        value={commentDraft}
+                        onChange={e => setCommentDraft(e.target.value)}
+                      />
+                      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={savingAnnotation}
+                          onClick={() => void handleSaveComment()}
+                        >
+                          <Save size={13} />
+                          {savingAnnotation ? 'Saving…' : 'Save Note'}
+                        </button>
+                      </div>
+                    </div>
+                  ) : cursor > 0 ? (
+                    <div
+                      style={{
+                        padding: 14,
+                        borderRadius: 'var(--radius-md)',
+                        background: 'var(--surface-secondary)',
+                        color: 'var(--text-secondary)',
+                        fontSize: 13,
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 10,
+                      }}
+                    >
+                      <span>Save this move to attach notes, symbols, or board arrows.</span>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={savingLine}
+                        onClick={() => void saveHistoryPath(history, cursor)}
+                      >
+                        <Plus size={13} />
+                        Save Move
+                      </button>
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                      Play and save a move to add notes, symbols, or board arrows.
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}

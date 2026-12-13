@@ -69,8 +69,8 @@ export function HyperionBadge({ version = 'Hyperion', compact = false }: Hyperio
                 <strong style={{ color: 'var(--text-primary)' }}>{version}</strong> is a modern
                 C++26 UCI chess engine developed by{' '}
                 <strong style={{ color: 'var(--text-primary)' }}>Claudio M. Camacho</strong>,
-                powering Overture&apos;s server-side opening evaluation, MultiPV lines, and
-                Win / Draw / Loss estimates.
+                powering Overture&apos;s server-side position evaluation and top candidate
+                lines.
               </p>
 
               <div

@@ -3,7 +3,6 @@ import {
   Camera,
   Check,
   CreditCard,
-  Crown,
   KeyRound,
   LogOut,
   Monitor,
@@ -23,7 +22,6 @@ import type {
   PublicUser,
   ThemePref,
 } from '../lib/types';
-import { HyperionBadge } from './HyperionBadge';
 
 export type SettingsTab = 'profile' | 'security' | 'appearance' | 'billing';
 
@@ -51,6 +49,17 @@ const BOARD_PRESETS: Array<{ id: BoardPreset; label: string; light: string; dark
   { id: 'olive', label: 'Olive', light: '#ECEEE6', dark: '#7B8C72' },
 ];
 
+function formatRenewalDate(iso: string | null): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  return new Intl.DateTimeFormat(undefined, {
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(date);
+}
+
 async function resizeAvatarToDataUrl(file: File): Promise<string> {
   const bitmap = await createImageBitmap(file);
   const size = 256;
@@ -77,7 +86,6 @@ export function SettingsModal({
   user,
   entitlement,
   providers,
-  health,
   theme,
   boardPreset,
   onChangeTheme,
@@ -222,7 +230,7 @@ export function SettingsModal({
     try {
       await api.updateAccount({ preferredSessionMinutes: mins });
       await onUpdatedAccount();
-      onToast(`Default session set to ${mins} minutes.`, 'sage');
+      onToast(`Default practice length set to ${mins} minutes.`, 'sage');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Failed to update preference.', 'crimson');
     }
@@ -273,7 +281,7 @@ export function SettingsModal({
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-sheet" onClick={e => e.stopPropagation()}>
         <div className="modal-header">
-          <h2 className="modal-title">Studio Settings</h2>
+          <h2 className="modal-title">Settings</h2>
           <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
             <X size={16} />
           </button>
@@ -382,19 +390,15 @@ export function SettingsModal({
             >
               <div>
                 <div style={{ fontSize: 13, fontWeight: 500 }}>{user.email}</div>
-                <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
-                  {effectiveEntitlement?.isLifetime && (
-                    <span className="badge badge-brass">
-                      <Crown size={11} />
-                      Lifetime Pro
-                    </span>
-                  )}
-                  {providers.map(p => (
-                    <span key={p.provider} className="badge">
-                      Linked: {p.provider === 'google' ? 'Google' : 'Apple'}
-                    </span>
-                  ))}
-                </div>
+                {providers.length > 0 && (
+                  <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                    {providers.map(p => (
+                      <span key={p.provider} className="badge">
+                        Linked: {p.provider === 'google' ? 'Google' : 'Apple'}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
               <button
                 type="button"
@@ -470,11 +474,11 @@ export function SettingsModal({
               }}
             >
               <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--crimson)' }}>
-                Delete Account & All Repertoires
+                Delete Account &amp; All Repertoires
               </div>
               <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                Permanently erases your repertoires, FSRS history, profile photo, and OAuth links.
-                Type <code className="tabular">DELETE</code> to confirm.
+                Permanently deletes your repertoires, practice history, and account. Type{' '}
+                <code className="tabular">DELETE</code> to confirm.
               </div>
               <div style={{ display: 'flex', gap: 8 }}>
                 <input
@@ -556,7 +560,7 @@ export function SettingsModal({
 
             {user && (
               <section className="field">
-                <span className="field-label">Default Drill Preset</span>
+                <span className="field-label">Default Practice Length</span>
                 <div style={{ display: 'flex', gap: 8 }}>
                   {([5, 10, 15] as SessionDurationMinutes[]).map(mins => (
                     <button
@@ -575,151 +579,182 @@ export function SettingsModal({
         )}
 
         {tab === 'billing' && user && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span
-                  className={`badge ${
-                    effectiveEntitlement?.isPro ? 'badge-brass' : ''
-                  }`}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {effectiveEntitlement?.isLifetime ? (
+              <div className="membership-card">
+                <div className="membership-header">
+                  <span style={{ fontSize: 17, fontWeight: 600 }}>Overture Pro</span>
+                  <span className="badge badge-sage">Active</span>
+                </div>
+                <div className="membership-rows">
+                  <div className="membership-row">
+                    <span>Plan</span>
+                    <span>Lifetime Pro</span>
+                  </div>
+                  <div className="membership-row">
+                    <span>Renewal</span>
+                    <span>Never expires</span>
+                  </div>
+                  <div className="membership-row">
+                    <span>Account</span>
+                    <span>{user.email}</span>
+                  </div>
+                </div>
+              </div>
+            ) : effectiveEntitlement?.isPro ? (
+              <>
+                <div className="membership-card">
+                  <div className="membership-header">
+                    <span style={{ fontSize: 17, fontWeight: 600 }}>Overture Pro</span>
+                    <span className="badge badge-sage">
+                      {effectiveEntitlement.status === 'canceled' ? 'Canceling' : 'Active'}
+                    </span>
+                  </div>
+                  <div className="membership-rows">
+                    <div className="membership-row">
+                      <span>Plan</span>
+                      <span>Overture Pro</span>
+                    </div>
+                    <div className="membership-row">
+                      <span>
+                        {effectiveEntitlement.status === 'canceled' ? 'Access until' : 'Next renewal'}
+                      </span>
+                      <span>{formatRenewalDate(effectiveEntitlement.currentPeriodEnd)}</span>
+                    </div>
+                    <div className="membership-row">
+                      <span>Billing</span>
+                      <span>
+                        {effectiveEntitlement.source === 'apple' ? 'Apple App Store' : 'Stripe'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {billing?.stripeConfigured && effectiveEntitlement.source === 'stripe' && (
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ width: '100%' }}
+                    disabled={checkoutLoading !== null}
+                    onClick={() => void handlePortal()}
+                  >
+                    <CreditCard size={14} />
+                    {checkoutLoading === 'portal' ? 'Opening…' : 'Manage Subscription'}
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    padding: '10px 14px',
+                    borderRadius: 'var(--radius-md)',
+                    background: 'var(--surface-secondary)',
+                    border: '1px solid var(--border-hairline)',
+                  }}
                 >
-                  {effectiveEntitlement?.isLifetime ? (
-                    <>
-                      <Crown size={11} />
-                      Lifetime Pro
-                    </>
-                  ) : effectiveEntitlement?.isPro ? (
-                    'Overture Pro'
-                  ) : (
-                    'Free Plan'
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    <span style={{ fontWeight: 600, fontSize: 13 }}>Free Plan</span>
+                    <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                      2 repertoires · 300 moves
+                    </span>
+                  </div>
+                  {(effectiveEntitlement?.creditsBalance ?? 0) > 0 && (
+                    <span className="badge tabular">
+                      {effectiveEntitlement?.creditsBalance} credits
+                    </span>
                   )}
-                </span>
-                <HyperionBadge version={health?.hyperion.version ?? 'Hyperion'} compact />
-              </div>
-
-              {billing && (
-                <span className="tabular" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  {billing.entitlement.creditsBalance} deep credits
-                  {!billing.entitlement.isPro &&
-                    ` · ${billing.entitlement.quickAnalysesRemainingToday ?? 0}/10 quick today`}
-                </span>
-              )}
-            </div>
-
-            {effectiveEntitlement?.isLifetime && (
-              <div className="pricing-card featured">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
-                  <Crown size={16} color="var(--accent)" />
-                  For-Life Overture Pro Account
-                </div>
-                <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-                  Complimentary lifetime Pro entitlement active for{' '}
-                  <strong style={{ color: 'var(--text-primary)' }}>{user.email}</strong> — unlimited
-                  repertoires, chapters, moves, and deep Hyperion MultiPV analysis.
-                </div>
-              </div>
-            )}
-
-            <div className="pricing-grid">
-              <div className="pricing-card">
-                <div style={{ fontWeight: 600 }}>Free</div>
-                <div className="tabular" style={{ fontSize: 22 }}>
-                  €0
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                  <div>
-                    <Check size={12} /> 2 repertoires (300 moves)
-                  </div>
-                  <div>
-                    <Check size={12} /> Full FSRS-6 5/10/15m drills
-                  </div>
-                  <div>
-                    <Check size={12} /> 10 quick Hyperion checks/day
-                  </div>
-                </div>
-              </div>
-
-              <div className="pricing-card featured">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontWeight: 600 }}>Overture Pro</span>
-                  <span className="badge badge-brass">Best Value</span>
-                </div>
-                <div className="tabular" style={{ fontSize: 22 }}>
-                  €{billing?.pricing.proMonthlyEur ?? 1.99}
-                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}> / mo</span>
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                  <div>
-                    <Check size={12} /> Unlimited repertoires &amp; moves
-                  </div>
-                  <div>
-                    <Check size={12} /> Deep Hyperion MultiPV (d22 · WDL)
-                  </div>
-                  <div>
-                    <Check size={12} /> Full cross-device sync
-                  </div>
                 </div>
 
-                {billing?.stripeConfigured && !effectiveEntitlement?.isPro && (
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={checkoutLoading !== null}
-                      onClick={() => void handleCheckout('pro_monthly')}
-                    >
-                      <CreditCard size={13} />
-                      {checkoutLoading === 'pro_monthly' ? 'Opening…' : '€1.99 / mo'}
-                    </button>
+                <div className="membership-card featured">
+                  <div className="membership-header">
+                    <span style={{ fontSize: 17, fontWeight: 600 }}>Overture Pro</span>
+                    <span className="tabular" style={{ fontSize: 16, fontWeight: 600 }}>
+                      €{billing?.pricing.proMonthlyEur ?? 1.99}
+                      <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--text-secondary)' }}>
+                        {' '}
+                        / mo
+                      </span>
+                    </span>
+                  </div>
+
+                  <div className="membership-checklist">
+                    <div>
+                      <Check size={13} color="var(--accent)" />
+                      Unlimited repertoires &amp; moves
+                    </div>
+                    <div>
+                      <Check size={13} color="var(--accent)" />
+                      Unlimited deep Hyperion analysis
+                    </div>
+                    <div>
+                      <Check size={13} color="var(--accent)" />
+                      Sync across all devices
+                    </div>
+                  </div>
+
+                  {billing?.stripeConfigured && (
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        style={{ flex: 1 }}
+                        disabled={checkoutLoading !== null}
+                        onClick={() => void handleCheckout('pro_monthly')}
+                      >
+                        {checkoutLoading === 'pro_monthly'
+                          ? 'Opening…'
+                          : `Upgrade · €${billing.pricing.proMonthlyEur}/mo`}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ flex: 1 }}
+                        disabled={checkoutLoading !== null}
+                        onClick={() => void handleCheckout('pro_yearly')}
+                      >
+                        {checkoutLoading === 'pro_yearly'
+                          ? 'Opening…'
+                          : `€${billing.pricing.proYearlyEur}/yr · Save 16%`}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {billing?.stripeConfigured && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      padding: '10px 14px',
+                      borderRadius: 'var(--radius-md)',
+                      background: 'var(--surface-secondary)',
+                      border: '1px solid var(--border-hairline)',
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: 13 }}>50 Analysis Credits</div>
+                      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                        €{billing.pricing.creditsPackEur} one-time · never expires
+                      </div>
+                    </div>
                     <button
                       type="button"
                       className="btn btn-sm"
                       disabled={checkoutLoading !== null}
-                      onClick={() => void handleCheckout('pro_yearly')}
+                      onClick={() => void handleCheckout('credits_50')}
                     >
-                      {checkoutLoading === 'pro_yearly' ? 'Opening…' : '€19.99 / yr'}
+                      {checkoutLoading === 'credits_50' ? 'Opening…' : 'Buy'}
                     </button>
                   </div>
                 )}
-
-                {billing?.stripeConfigured && effectiveEntitlement?.source === 'stripe' && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={checkoutLoading !== null}
-                    onClick={() => void handlePortal()}
-                  >
-                    Manage Stripe Subscription
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {billing?.stripeConfigured && (
-              <div
-                className="pricing-card"
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
-                }}
-              >
-                <div>
-                  <div style={{ fontWeight: 600, fontSize: 13 }}>50 Deep Analysis Credits</div>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                    One-time €{billing.pricing.creditsPackEur} · never expires · cached lines are free
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={checkoutLoading !== null}
-                  onClick={() => void handleCheckout('credits_50')}
-                >
-                  {checkoutLoading === 'credits_50' ? 'Opening…' : 'Buy 50 Credits (€0.99)'}
-                </button>
-              </div>
+              </>
             )}
           </div>
         )}
