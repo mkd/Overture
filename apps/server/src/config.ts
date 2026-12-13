@@ -28,6 +28,11 @@ export interface ServerConfig {
   hyperionTimeoutMs: number;
   hyperionSyzygyPath: string;
   lichessApiToken: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpUser: string;
+  smtpPass: string;
+  smtpFrom: string;
   gitSha: string;
 }
 
@@ -143,6 +148,15 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     hyperionTimeoutMs: clampInt(env.HYPERION_TIMEOUT_MS, 25000, 1000, 120000),
     hyperionSyzygyPath: env.HYPERION_SYZYGY_PATH?.trim() || '',
     lichessApiToken: env.LICHESS_API_TOKEN?.trim() || '',
+    smtpHost: env.SMTP_HOST?.trim() || '',
+    smtpPort: clampInt(env.SMTP_PORT, 587, 1, 65535),
+    smtpUser: env.SMTP_USER?.trim() || '',
+    smtpPass: env.SMTP_PASS?.trim() || '',
+    smtpFrom:
+      env.SMTP_FROM?.trim() ||
+      (env.SMTP_USER?.trim()
+        ? `Overture <${env.SMTP_USER.trim()}>`
+        : 'Overture <noreply@cmc-growth.com>'),
     gitSha: resolveGitSha(env),
   };
 }

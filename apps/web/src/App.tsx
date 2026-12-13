@@ -1,8 +1,9 @@
 import type { SessionDurationMinutes } from '@overture/core';
-import { Settings } from 'lucide-react';
+import { Crown, Settings } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { SettingsModal } from './components/SettingsModal';
-import { api, hasStoredSession, saveTokens, setOnUnauthorized } from './lib/api';
+import { HyperionBadge } from './components/HyperionBadge';
+import { SettingsModal, type SettingsTab } from './components/SettingsModal';
+import { api, resolveAvatarUrl, saveTokens, setOnUnauthorized } from './lib/api';
 import type {
   AppView,
   AuthSessionResponse,
@@ -13,7 +14,7 @@ import type {
   PublicUser,
   RepertoireSummary,
   StatsOverviewResponse,
-  ThemeMode,
+  ThemePref,
 } from './lib/types';
 import { AuthView } from './views/AuthView';
 import { DrillView } from './views/DrillView';
@@ -29,10 +30,17 @@ interface ToastItem {
   tone: 'brass' | 'sage' | 'crimson';
 }
 
+function resolveAppliedTheme(pref: ThemePref): 'dark' | 'light' {
+  if (pref === 'system') {
+    return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  }
+  return pref;
+}
+
 export function App() {
-  const [theme, setTheme] = useState<ThemeMode>(() => {
+  const [theme, setTheme] = useState<ThemePref>(() => {
     const saved = localStorage.getItem(THEME_KEY);
-    return saved === 'light' ? 'light' : 'dark';
+    return saved === 'light' || saved === 'system' ? saved : 'dark';
   });
 
   const [boardPreset, setBoardPreset] = useState<BoardPreset>(() => {
@@ -43,6 +51,7 @@ export function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [bootstrapping, setBootstrapping] = useState(true);
   const [user, setUser] = useState<PublicUser | null>(null);
+  const [providers, setProviders] = useState<Array<{ provider: 'apple' | 'google'; email: string | null }>>([]);
   const [entitlement, setEntitlement] = useState<EffectiveEntitlement | null>(null);
   const [sandboxMode, setSandboxMode] = useState(false);
 
@@ -59,6 +68,7 @@ export function App() {
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('profile');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const pushToast = useCallback(
@@ -72,9 +82,28 @@ export function App() {
     []
   );
 
+  const openSettings = (tab: SettingsTab = 'profile') => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  };
+
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
+    const apply = () => {
+      const effective = resolveAppliedTheme(theme);
+      document.documentElement.setAttribute('data-theme', effective);
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) {
+        meta.setAttribute('content', effective === 'light' ? '#F7F5F0' : '#0B0C0E');
+      }
+    };
+    apply();
     localStorage.setItem(THEME_KEY, theme);
+
+    if (theme === 'system') {
+      const mq = window.matchMedia('(prefers-color-scheme: light)');
+      mq.addEventListener('change', apply);
+      return () => mq.removeEventListener('change', apply);
+    }
   }, [theme]);
 
   useEffect(() => {
@@ -85,12 +114,15 @@ export function App() {
     setLoadingWorkspace(true);
     try {
       const [acct, repsRes, statsRes] = await Promise.all([
-        api.getAccount(),
+        api.getAccount({ silent401: true }),
         api.listRepertoires(),
         api.getStatsOverview(),
       ]);
       setUser(acct.user);
+      setProviders(acct.providers);
       setEntitlement(acct.entitlement);
+      setTheme(acct.user.themePref);
+      setBoardPreset(acct.user.boardPreset);
       setRepertoires(repsRes.repertoires);
       setStats(statsRes);
       if (repsRes.repertoires[0]) {
@@ -106,6 +138,7 @@ export function App() {
   useEffect(() => {
     setOnUnauthorized(() => {
       setUser(null);
+      setProviders([]);
       setEntitlement(null);
       setRepertoires([]);
       setStats(null);
@@ -122,31 +155,51 @@ export function App() {
         // ignore health fetch failure
       }
 
-      if (hasStoredSession()) {
-        try {
-          const acct = await api.getAccount();
-          if (active) {
-            setUser(acct.user);
-            setEntitlement(acct.entitlement);
-          }
-          await refreshWorkspace();
-        } catch {
-          saveTokens(null);
+      // Always check account (supports cookie-based Google SSO redirect as well as Bearer tokens)
+      try {
+        const acct = await api.getAccount({ silent401: true });
+        if (active) {
+          setUser(acct.user);
+          setProviders(acct.providers);
+          setEntitlement(acct.entitlement);
+          setTheme(acct.user.themePref);
+          setBoardPreset(acct.user.boardPreset);
         }
+        await refreshWorkspace();
+      } catch {
+        saveTokens(null);
       }
 
-      if (active) setBootstrapping(false);
+      if (active) {
+        setBootstrapping(false);
+
+        const url = new URL(window.location.href);
+        const billingParam = url.searchParams.get('billing');
+        if (billingParam === 'success') {
+          pushToast('Payment confirmed! Syncing your Overture entitlement…', 'sage');
+          url.searchParams.delete('billing');
+          url.searchParams.delete('session_id');
+          window.history.replaceState({}, '', url.pathname + url.search);
+          setTimeout(() => void refreshWorkspace(), 1500);
+        } else if (billingParam === 'canceled') {
+          pushToast('Checkout was canceled.', 'brass');
+          url.searchParams.delete('billing');
+          window.history.replaceState({}, '', url.pathname + url.search);
+        }
+      }
     })();
 
     return () => {
       active = false;
       setOnUnauthorized(null);
     };
-  }, [refreshWorkspace]);
+  }, [refreshWorkspace, pushToast]);
 
   const handleAuthenticated = (session: AuthSessionResponse) => {
     setUser(session.user);
     setEntitlement(session.entitlement);
+    setTheme(session.user.themePref);
+    setBoardPreset(session.user.boardPreset);
     setSandboxMode(false);
     setView('home');
     void refreshWorkspace();
@@ -154,6 +207,7 @@ export function App() {
 
   const handleSignedOut = () => {
     setUser(null);
+    setProviders([]);
     setEntitlement(null);
     setRepertoires([]);
     setStats(null);
@@ -170,6 +224,8 @@ export function App() {
   };
 
   const showStudioNav = Boolean(user);
+  const avatarSrc = resolveAvatarUrl(user?.avatarUrl);
+  const initials = (user?.displayName || user?.email || 'O').slice(0, 2).toUpperCase();
 
   return (
     <div className="app-shell">
@@ -188,9 +244,7 @@ export function App() {
           >
             <span className="topbar-brand-title">Overture</span>
             {health?.hyperion.available && (
-              <span className="badge badge-brass" style={{ fontSize: 10 }}>
-                {health.hyperion.version}
-              </span>
+              <HyperionBadge version={health.hyperion.version} compact />
             )}
           </button>
 
@@ -231,6 +285,26 @@ export function App() {
           )}
 
           <div className="topbar-actions">
+            {user && entitlement?.isLifetime ? (
+              <button
+                type="button"
+                className="badge badge-brass"
+                style={{ cursor: 'pointer' }}
+                onClick={() => openSettings('billing')}
+              >
+                <Crown size={11} />
+                Lifetime Pro
+              </button>
+            ) : user && !entitlement?.isPro ? (
+              <button
+                type="button"
+                className="btn btn-sm btn-pill"
+                onClick={() => openSettings('billing')}
+              >
+                Upgrade
+              </button>
+            ) : null}
+
             {!user && sandboxMode && (
               <button
                 type="button"
@@ -240,14 +314,38 @@ export function App() {
                 Sign In
               </button>
             )}
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="Open Settings"
-              onClick={() => setSettingsOpen(true)}
-            >
-              <Settings size={16} />
-            </button>
+
+            {user ? (
+              <button
+                type="button"
+                className="avatar-btn"
+                aria-label="Open Account & Settings"
+                onClick={() => openSettings('profile')}
+              >
+                {avatarSrc ? (
+                  <img
+                    src={avatarSrc}
+                    alt={user.displayName}
+                    className="avatar-circle"
+                    style={{ width: 26, height: 26 }}
+                  />
+                ) : (
+                  <span className="avatar-circle" style={{ width: 26, height: 26, fontSize: 11 }}>
+                    {initials}
+                  </span>
+                )}
+                <span>{user.displayName}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Open Settings"
+                onClick={() => openSettings('appearance')}
+              >
+                <Settings size={16} />
+              </button>
+            )}
           </div>
         </header>
       </div>
@@ -271,7 +369,7 @@ export function App() {
             entitlement={null}
             health={health}
             onStartDrill={() => setSandboxMode(false)}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={() => openSettings('appearance')}
             onRequestAuth={() => setSandboxMode(false)}
             onToast={pushToast}
           />
@@ -291,7 +389,7 @@ export function App() {
               setDrillTarget(opts);
               setView('drill');
             }}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={() => openSettings('billing')}
             onToast={pushToast}
           />
         ) : view === 'studio' ? (
@@ -309,7 +407,7 @@ export function App() {
               });
               setView('drill');
             }}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={() => openSettings('billing')}
             onRequestAuth={() => {}}
             onToast={pushToast}
           />
@@ -331,7 +429,11 @@ export function App() {
 
       <SettingsModal
         open={settingsOpen}
+        initialTab={settingsTab}
         user={user}
+        entitlement={entitlement}
+        providers={providers}
+        health={health}
         theme={theme}
         boardPreset={boardPreset}
         onChangeTheme={setTheme}

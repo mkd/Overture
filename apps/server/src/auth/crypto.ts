@@ -3,6 +3,7 @@ import {
   createHmac,
   createPublicKey,
   randomBytes,
+  randomInt,
   timingSafeEqual,
   verify,
 } from 'node:crypto';
@@ -37,6 +38,11 @@ export interface VerifiedGoogleClaims {
   email?: string;
   emailVerified: boolean;
   name?: string;
+  picture?: string;
+}
+
+export function generateResetCode(): string {
+  return String(randomInt(100000, 1000000));
 }
 
 export interface OAuthStatePayload {
@@ -305,6 +311,7 @@ export async function verifyGoogleIdToken(
     email?: string;
     email_verified?: boolean | string;
     name?: string;
+    picture?: string;
   }>({
     token: idToken,
     jwksUrl: 'https://www.googleapis.com/oauth2/v3/certs',
@@ -334,5 +341,9 @@ export async function verifyGoogleIdToken(
     email: payload.email ? payload.email.trim().toLowerCase() : undefined,
     emailVerified: payload.email_verified === true || payload.email_verified === 'true',
     name: typeof payload.name === 'string' ? payload.name.trim() : undefined,
+    picture:
+      typeof payload.picture === 'string' && payload.picture.startsWith('https://')
+        ? payload.picture.trim()
+        : undefined,
   };
 }

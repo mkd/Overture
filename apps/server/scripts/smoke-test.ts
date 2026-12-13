@@ -206,9 +206,77 @@ async function run() {
   );
   assert.equal(explorer.data.source, 'masters');
   assert.ok(Array.isArray(explorer.data.data.moves));
-  console.log('  [7/8] Lichess Masters explorer OK');
+  console.log('  [7/10] Lichess Masters explorer OK');
 
-  // 8. Account deletion (App Store Guideline 5.1.1(v)) & purge check
+  // 8. Account preferences, avatar upload/fetch, password change, and forgot-password endpoint
+  const patchedAcct = await api<{ user: { themePref: string; boardPreset: string } }>('/account', {
+    method: 'PATCH',
+    token: accessToken,
+    body: { themePref: 'light', boardPreset: 'slate' },
+    expectStatus: 200,
+  });
+  assert.equal(patchedAcct.data.user.themePref, 'light');
+  assert.equal(patchedAcct.data.user.boardPreset, 'slate');
+
+  const tinyPngDataUrl =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const avatarRes = await api<{ user: { avatarUrl: string | null } }>('/account/avatar', {
+    method: 'POST',
+    token: accessToken,
+    body: { dataUrl: tinyPngDataUrl },
+    expectStatus: 200,
+  });
+  assert.ok(avatarRes.data.user.avatarUrl?.startsWith('/api/v1/avatars/'));
+  const avatarFetch = await fetch(
+    `${BASE_URL.replace(/\/api\/v1$/, '')}${avatarRes.data.user.avatarUrl}`
+  );
+  assert.equal(avatarFetch.status, 200);
+  assert.equal(avatarFetch.headers.get('content-type'), 'image/png');
+
+  const nextPassword = 'OvertureRotatedPassword!2026';
+  await api('/account/password', {
+    method: 'POST',
+    token: accessToken,
+    body: { currentPassword: password, newPassword: nextPassword },
+    expectStatus: 200,
+  });
+  const relogin = await api<{ accessToken: string }>('/auth/login', {
+    method: 'POST',
+    body: { email, password: nextPassword },
+    expectStatus: 200,
+  });
+  accessToken = relogin.data.accessToken;
+
+  const forgot = await api<{ ok: boolean }>('/auth/forgot-password', {
+    method: 'POST',
+    body: { email: 'nonexistent-smoke@overture.test' },
+    expectStatus: 200,
+  });
+  assert.equal(forgot.data.ok, true);
+  console.log('  [8/10] Account preferences, avatar upload/fetch, password change & forgot-password OK');
+
+  // 9. Stripe Checkout session creation (when configured)
+  const billingStatus = await api<{ stripeConfigured: boolean }>('/billing/status', {
+    token: accessToken,
+    expectStatus: 200,
+  });
+  if (billingStatus.data.stripeConfigured) {
+    const checkout = await api<{ sessionId: string; url: string | null }>(
+      '/billing/stripe/checkout',
+      {
+        method: 'POST',
+        token: accessToken,
+        body: { plan: 'pro_monthly' },
+        expectStatus: 200,
+      }
+    );
+    assert.ok(checkout.data.url?.startsWith('https://checkout.stripe.com/'));
+    console.log('  [9/10] Live Stripe Checkout session creation OK');
+  } else {
+    console.log('  [9/10] Stripe Checkout skipped (not configured)');
+  }
+
+  // 10. Account deletion (App Store Guideline 5.1.1(v)) & purge check
   const del = await api<{ ok: boolean }>('/account', {
     method: 'DELETE',
     token: accessToken,
@@ -220,7 +288,7 @@ async function run() {
     token: accessToken,
     expectStatus: 401,
   });
-  console.log('  [8/8] Account deletion & purge OK');
+  console.log('  [10/10] Account deletion & purge OK');
   console.log('ALL SMOKE CHECKS PASSED!');
 }
 

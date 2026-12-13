@@ -34,6 +34,7 @@ export interface EntitlementRow {
 export interface EffectiveEntitlement {
   tier: 'free' | 'pro';
   isPro: boolean;
+  isLifetime: boolean;
   source: 'stripe' | 'apple' | 'admin' | null;
   status: string;
   currentPeriodEnd: string | null;
@@ -81,13 +82,15 @@ export function computeEffectiveEntitlement(params: {
 
   const activeRows = params.rows.filter(row => isRowGrantingPro(row, nowMs));
   const primaryRow = activeRows[0] ?? null;
-  const isPro = params.role === 'admin' || activeRows.length > 0;
+  const isLifetime = params.role === 'admin';
+  const isPro = isLifetime || activeRows.length > 0;
 
   return {
     tier: isPro ? 'pro' : 'free',
     isPro,
-    source: params.role === 'admin' ? 'admin' : (primaryRow?.source ?? null),
-    status: params.role === 'admin' ? 'active' : (primaryRow?.status ?? 'free'),
+    isLifetime,
+    source: isLifetime ? 'admin' : (primaryRow?.source ?? null),
+    status: isLifetime ? 'lifetime' : (primaryRow?.status ?? 'free'),
     currentPeriodEnd: toIso(primaryRow?.current_period_end ?? null),
     creditsBalance,
     limits: {

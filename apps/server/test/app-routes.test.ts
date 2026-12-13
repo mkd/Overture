@@ -146,12 +146,12 @@ describe('Overture Hono HTTP routes', () => {
       ok: boolean;
       database: string;
       hyperion: { available: boolean; version: string };
-      features: { googleAuth: boolean; stripe: boolean };
+      features: { googleAuth: boolean; stripe: boolean; smtp: boolean };
     };
     expect(bodyDirect.ok).toBe(true);
     expect(bodyDirect.database).toBe('ok');
     expect(bodyDirect.hyperion.version).toBe('Hyperion 1.4');
-    expect(bodyDirect.features).toEqual({ googleAuth: false, stripe: false });
+    expect(bodyDirect.features).toEqual({ googleAuth: false, stripe: false, smtp: false });
 
     const resPrefixed = await app.request('/overture/api/v1/health');
     expect(resPrefixed.status).toBe(200);
@@ -291,5 +291,37 @@ describe('Overture Hono HTTP routes', () => {
       headers: { Authorization: `Bearer ${token}` },
     });
     expect(afterRes.status).toBe(401);
+  });
+
+  test('serves legal pages and validates avatar uploads', async () => {
+    const { app, token } = createMockContext();
+
+    const privRes = await app.request('/overture/privacy');
+    expect(privRes.status).toBe(200);
+    expect(await privRes.text()).toContain('Overture Privacy Policy');
+
+    const termsRes = await app.request('/overture/terms');
+    expect(termsRes.status).toBe(200);
+    expect(await termsRes.text()).toContain('Overture Terms of Service');
+
+    const badMimeRes = await app.request('/api/v1/account/avatar', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ dataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' }),
+    });
+    expect(badMimeRes.status).toBe(400);
+
+    const fakePngRes = await app.request('/api/v1/account/avatar', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ dataUrl: 'data:image/png;base64,SGVsbG8gd29ybGQhSGVsbG8gd29ybGQh' }),
+    });
+    expect(fakePngRes.status).toBe(400);
   });
 });

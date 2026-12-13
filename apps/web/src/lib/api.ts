@@ -3,6 +3,7 @@ import type {
   AccountResponse,
   AuthSessionResponse,
   BillingStatusResponse,
+  BoardPreset,
   ChapterItem,
   DeleteAccountResponse,
   DrillReviewResponse,
@@ -14,6 +15,7 @@ import type {
   RepertoireDetailResponse,
   RepertoireSummary,
   StatsOverviewResponse,
+  ThemePref,
 } from './types';
 
 const TOKENS_KEY = 'overture_tokens_v1';
@@ -23,7 +25,16 @@ interface StoredTokens {
   refreshToken: string;
 }
 
-export const API_ROOT = `${(import.meta.env.BASE_URL || '/').replace(/\/$/, '')}/api/v1`;
+const BASE_PREFIX = (import.meta.env.BASE_URL || '/').replace(/\/$/, '');
+export const API_ROOT = `${BASE_PREFIX}/api/v1`;
+
+export function resolveAvatarUrl(avatarUrl: string | null | undefined): string | null {
+  if (!avatarUrl) return null;
+  if (avatarUrl.startsWith('/api/')) {
+    return `${BASE_PREFIX}${avatarUrl}`;
+  }
+  return avatarUrl;
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -114,6 +125,7 @@ async function requestJson<T>(
     body?: unknown;
     auth?: boolean;
     retryOn401?: boolean;
+    silent401?: boolean;
   }
 ): Promise<T> {
   const auth = options?.auth ?? true;
@@ -141,7 +153,9 @@ async function requestJson<T>(
       return requestJson<T>(path, { ...options, retryOn401: false });
     }
     saveTokens(null);
-    unauthorizedHandler?.();
+    if (!options?.silent401) {
+      unauthorizedHandler?.();
+    }
   }
 
   const raw = await res.text();
@@ -201,6 +215,34 @@ export const api = {
     return res;
   },
 
+  async forgotPassword(email: string): Promise<{
+    ok: boolean;
+    smtpConfigured: boolean;
+    message: string;
+  }> {
+    return requestJson('/auth/forgot-password', {
+      method: 'POST',
+      auth: false,
+      retryOn401: false,
+      body: { email },
+    });
+  },
+
+  async resetPassword(params: {
+    email: string;
+    code: string;
+    newPassword: string;
+  }): Promise<AuthSessionResponse> {
+    const res = await requestJson<AuthSessionResponse>('/auth/reset-password', {
+      method: 'POST',
+      auth: false,
+      retryOn401: false,
+      body: params,
+    });
+    saveTokens({ accessToken: res.accessToken, refreshToken: res.refreshToken });
+    return res;
+  },
+
   async logout(): Promise<void> {
     const tokens = loadTokens();
     try {
@@ -215,15 +257,34 @@ export const api = {
     }
   },
 
-  async getAccount(): Promise<AccountResponse> {
-    return requestJson<AccountResponse>('/account');
+  async getAccount(options?: { silent401?: boolean }): Promise<AccountResponse> {
+    return requestJson<AccountResponse>('/account', {
+      silent401: options?.silent401,
+    });
   },
 
   async updateAccount(params: {
     displayName?: string;
     preferredSessionMinutes?: SessionDurationMinutes;
+    themePref?: ThemePref;
+    boardPreset?: BoardPreset;
   }): Promise<{ user: PublicUser; entitlement: AccountResponse['entitlement'] }> {
     return requestJson('/account', { method: 'PATCH', body: params });
+  },
+
+  async changePassword(params: {
+    currentPassword?: string;
+    newPassword: string;
+  }): Promise<{ ok: boolean; hasPassword: boolean }> {
+    return requestJson('/account/password', { method: 'POST', body: params });
+  },
+
+  async uploadAvatar(dataUrl: string): Promise<{ user: PublicUser }> {
+    return requestJson('/account/avatar', { method: 'POST', body: { dataUrl } });
+  },
+
+  async deleteAvatar(): Promise<{ user: PublicUser }> {
+    return requestJson('/account/avatar', { method: 'DELETE' });
   },
 
   async deleteAccount(): Promise<DeleteAccountResponse> {

@@ -5,6 +5,7 @@ import { cors } from 'hono/cors';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { ZodError } from 'zod';
 import { createAuthRoutes } from './auth/routes';
+import { isSmtpConfigured } from './auth/email';
 import { createBillingRoutes } from './billing/routes';
 import { HttpError, type ServerContext } from './context';
 import { createDrillRoutes } from './drills/routes';
@@ -107,7 +108,7 @@ function renderQuietMasteryLandingHtml(gitSha: string): string {
     <h1>Overture</h1>
     <p>
       Editorial chess opening repertoire studio powered by canonical FEN transposition graphs,
-      FSRS-6 spaced repetition, and server-side Hyperion NNUE analysis.
+      FSRS-6 spaced repetition, and server-side Hyperion chess analysis.
     </p>
     <div class="meta">
       <a class="pill" href="/overture/api/v1/health"><span class="dot"></span>API Health</a>
@@ -193,6 +194,7 @@ export function createApp(ctx: ServerContext): Hono {
         features: {
           googleAuth: Boolean(ctx.config.googleClientId && ctx.config.googleClientSecret),
           stripe: Boolean(ctx.config.stripeSecretKey),
+          smtp: isSmtpConfigured(ctx.config),
         },
         timestamp: new Date().toISOString(),
       },
@@ -211,6 +213,43 @@ export function createApp(ctx: ServerContext): Hono {
   app.all('/api/*', c =>
     c.json({ error: 'API endpoint not found.', code: 'NOT_FOUND' }, 404)
   );
+
+  const renderLegalHtml = (kind: 'privacy' | 'terms') => `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${kind === 'privacy' ? 'Privacy Policy' : 'Terms of Service'} — Overture</title>
+  <style>
+    body { margin: 0; background: #0B0C0E; color: #F4F3EF; font-family: -apple-system, BlinkMacSystemFont, Inter, sans-serif; padding: 40px 20px; line-height: 1.65; }
+    main { max-width: 680px; margin: 0 auto; background: #14161A; border: 1px solid rgba(255,255,255,0.08); border-radius: 16px; padding: 32px; }
+    h1 { font-family: Georgia, serif; font-weight: 400; margin: 0 0 8px; }
+    a { color: #C9A96E; }
+    .muted { color: #9B9CA4; font-size: 13px; margin-bottom: 24px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>${kind === 'privacy' ? 'Overture Privacy Policy' : 'Overture Terms of Service'}</h1>
+    <div class="muted">CMC Growth Partners · Last updated December 13, 2026</div>
+    ${
+      kind === 'privacy'
+        ? `<p>Overture collects only the account information needed to sync your chess opening repertoires, spaced repetition review history, profile preferences, and optional profile photo across your devices.</p>
+           <p>If you sign in with Google or Apple, we receive your verified subject ID, email address, and optional name/avatar solely to create and authenticate your Overture account.</p>
+           <p>Payment processing for Overture Pro and analysis credit packs is handled by Stripe or Apple StoreKit. Overture does not store raw payment card numbers.</p>
+           <p>You can permanently delete your account and all stored repertoires, review logs, tokens, and profile data at any time from Studio Settings &rarr; Delete Account. Contact: <a href="mailto:claudiomkd@gmail.com">claudiomkd@gmail.com</a>.</p>`
+        : `<p>Overture is an editorial chess opening study and spaced repetition application operated by CMC Growth Partners. Subscriptions and credit packs are billed transparently via Stripe or Apple App Store and may be canceled anytime.</p>
+           <p>Engine analysis is powered by <a href="https://github.com/mkd/hyperion">Hyperion</a>, developed by Claudio M. Camacho. Contact: <a href="mailto:claudiomkd@gmail.com">claudiomkd@gmail.com</a>.</p>`
+    }
+    <p><a href="/overture/">&larr; Back to Overture</a></p>
+  </main>
+</body>
+</html>`;
+
+  app.get('/privacy', c => c.html(renderLegalHtml('privacy')));
+  app.get('/overture/privacy', c => c.html(renderLegalHtml('privacy')));
+  app.get('/terms', c => c.html(renderLegalHtml('terms')));
+  app.get('/overture/terms', c => c.html(renderLegalHtml('terms')));
 
   const webDistDir = resolve(import.meta.dir, '../../web/dist');
   const indexHtmlPath = join(webDistDir, 'index.html');

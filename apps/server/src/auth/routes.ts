@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import Stripe from 'stripe';
@@ -9,6 +9,7 @@ import type { DbQueryable } from '../db/client';
 import {
   encodeOAuthState,
   generateRefreshToken,
+  generateResetCode,
   hashPassword,
   hashRefreshToken,
   signAccessToken,
@@ -17,7 +18,15 @@ import {
   verifyOAuthState,
   verifyPassword,
 } from './crypto';
+import { isSmtpConfigured, sendPasswordResetEmail, sendWelcomeEmail } from './email';
 import { requireAuth, type AuthEnv } from './middleware';
+
+const USER_COLS =
+  'id, email, password_hash, display_name, role, preferred_session_minutes, avatar_url, theme_pref, board_preset, created_at, updated_at';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const AVATAR_DATA_URL_RE = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/;
+const MAX_AVATAR_BYTES = 512 * 1024;
 
 const registerSchema = z.object({
   email: z.string().trim().email().max(255),
@@ -28,6 +37,25 @@ const registerSchema = z.object({
 const loginSchema = z.object({
   email: z.string().trim().email().max(255),
   password: z.string().min(1).max(128),
+});
+
+const forgotPasswordSchema = z.object({
+  email: z.string().trim().email().max(255),
+});
+
+const resetPasswordSchema = z.object({
+  email: z.string().trim().email().max(255),
+  code: z.string().trim().regex(/^\d{6}$/, 'Verification code must be 6 digits.'),
+  newPassword: z.string().min(8).max(128),
+});
+
+const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1).max(128).optional(),
+  newPassword: z.string().min(8).max(128),
+});
+
+const avatarUploadSchema = z.object({
+  dataUrl: z.string().min(32).max(900_000),
 });
 
 const refreshSchema = z
@@ -52,11 +80,40 @@ const patchAccountSchema = z
     preferredSessionMinutes: z
       .union([z.literal(5), z.literal(10), z.literal(15)])
       .optional(),
+    themePref: z.enum(['dark', 'light', 'system']).optional(),
+    boardPreset: z.enum(['walnut', 'slate', 'olive']).optional(),
   })
   .refine(
-    data => data.displayName !== undefined || data.preferredSessionMinutes !== undefined,
-    { message: 'At least one field (displayName or preferredSessionMinutes) must be provided.' }
+    data =>
+      data.displayName !== undefined ||
+      data.preferredSessionMinutes !== undefined ||
+      data.themePref !== undefined ||
+      data.boardPreset !== undefined,
+    { message: 'At least one account setting must be provided.' }
   );
+
+function isValidImageMagicBytes(mime: string, buf: Buffer): boolean {
+  if (mime === 'image/png') {
+    return (
+      buf.length >= 8 &&
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47
+    );
+  }
+  if (mime === 'image/jpeg') {
+    return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (mime === 'image/webp') {
+    return (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
+}
 
 function isHttpsRequest(c: Context, ctx: ServerContext): boolean {
   const proto = c.req.header('x-forwarded-proto');
@@ -91,6 +148,24 @@ function setSessionCookies(
 function clearSessionCookies(c: Context): void {
   deleteCookie(c, 'ov_access', { path: '/' });
   deleteCookie(c, 'ov_refresh', { path: '/' });
+}
+
+async function ensureAdminRoleIfMatched(
+  db: DbQueryable,
+  ctx: ServerContext,
+  user: UserRow
+): Promise<UserRow> {
+  if (user.email.toLowerCase() === ctx.config.adminEmail && user.role !== 'admin') {
+    const res = await db.query<UserRow>(
+      `UPDATE users
+       SET role = 'admin', updated_at = NOW()
+       WHERE id = $1
+       RETURNING ${USER_COLS}`,
+      [user.id]
+    );
+    return res.rows[0] ?? { ...user, role: 'admin' };
+  }
+  return user;
 }
 
 async function issueSessionTokens(
@@ -128,18 +203,28 @@ async function findOrCreateOAuthUser(
     email?: string;
     emailVerified: boolean;
     displayName?: string;
+    avatarUrl?: string;
   }
 ): Promise<UserRow> {
   const existingLink = await db.query<UserRow>(
     `SELECT u.id, u.email, u.password_hash, u.display_name, u.role,
-            u.preferred_session_minutes, u.created_at, u.updated_at
+            u.preferred_session_minutes, u.avatar_url, u.theme_pref, u.board_preset,
+            u.created_at, u.updated_at
      FROM oauth_identities oi
      JOIN users u ON u.id = oi.user_id
      WHERE oi.provider = $1 AND oi.provider_user_id = $2`,
     [params.provider, params.providerUserId]
   );
   if (existingLink.rows[0]) {
-    return existingLink.rows[0];
+    let found = await ensureAdminRoleIfMatched(db, ctx, existingLink.rows[0]);
+    if (!found.avatar_url && params.avatarUrl) {
+      const updated = await db.query<UserRow>(
+        `UPDATE users SET avatar_url = $1, updated_at = NOW() WHERE id = $2 RETURNING ${USER_COLS}`,
+        [params.avatarUrl, found.id]
+      );
+      found = updated.rows[0] ?? found;
+    }
+    return found;
   }
 
   let user: UserRow | null = null;
@@ -147,8 +232,7 @@ async function findOrCreateOAuthUser(
 
   if (normalizedEmail && params.emailVerified) {
     const byEmail = await db.query<UserRow>(
-      `SELECT id, email, password_hash, display_name, role,
-              preferred_session_minutes, created_at, updated_at
+      `SELECT ${USER_COLS}
        FROM users
        WHERE email = $1`,
       [normalizedEmail]
@@ -166,13 +250,21 @@ async function findOrCreateOAuthUser(
       'Chess Player';
 
     const inserted = await db.query<UserRow>(
-      `INSERT INTO users (email, password_hash, display_name, role)
-       VALUES ($1, NULL, $2, $3)
-       RETURNING id, email, password_hash, display_name, role,
-                 preferred_session_minutes, created_at, updated_at`,
-      [fallbackEmail, defaultName.slice(0, 80), role]
+      `INSERT INTO users (email, password_hash, display_name, role, avatar_url)
+       VALUES ($1, NULL, $2, $3, $4)
+       RETURNING ${USER_COLS}`,
+      [fallbackEmail, defaultName.slice(0, 80), role, params.avatarUrl ?? null]
     );
     user = inserted.rows[0] ?? null;
+  } else {
+    user = await ensureAdminRoleIfMatched(db, ctx, user);
+    if (!user.avatar_url && params.avatarUrl) {
+      const updated = await db.query<UserRow>(
+        `UPDATE users SET avatar_url = $1, updated_at = NOW() WHERE id = $2 RETURNING ${USER_COLS}`,
+        [params.avatarUrl, user.id]
+      );
+      user = updated.rows[0] ?? user;
+    }
   }
 
   if (!user) {
@@ -211,8 +303,7 @@ export function createAuthRoutes(ctx: ServerContext): Hono<AuthEnv> {
       const created = await tx.query<UserRow>(
         `INSERT INTO users (email, password_hash, display_name, role)
          VALUES ($1, $2, $3, $4)
-         RETURNING id, email, password_hash, display_name, role,
-                   preferred_session_minutes, created_at, updated_at`,
+         RETURNING ${USER_COLS}`,
         [email, passwordHash, displayName, role]
       );
       const user = created.rows[0];
@@ -223,6 +314,8 @@ export function createAuthRoutes(ctx: ServerContext): Hono<AuthEnv> {
       const tokens = await issueSessionTokens(tx, ctx, user, c.req.header('user-agent'));
       return { user, tokens };
     });
+
+    void sendWelcomeEmail(ctx.config, result.user.email, result.user.display_name);
 
     setSessionCookies(c, ctx, result.tokens.accessToken, result.tokens.refreshToken);
     const entitlement = await getUserEntitlement(ctx.db, result.user);
@@ -244,22 +337,22 @@ export function createAuthRoutes(ctx: ServerContext): Hono<AuthEnv> {
     const email = body.email.toLowerCase();
 
     const userRes = await ctx.db.query<UserRow>(
-      `SELECT id, email, password_hash, display_name, role,
-              preferred_session_minutes, created_at, updated_at
+      `SELECT ${USER_COLS}
        FROM users
        WHERE email = $1`,
       [email]
     );
-    const user = userRes.rows[0];
-    if (!user || !user.password_hash) {
+    const found = userRes.rows[0];
+    if (!found || !found.password_hash) {
       throw new HttpError(401, 'Invalid email or password.', 'INVALID_CREDENTIALS');
     }
 
-    const valid = await verifyPassword(body.password, user.password_hash);
+    const valid = await verifyPassword(body.password, found.password_hash);
     if (!valid) {
       throw new HttpError(401, 'Invalid email or password.', 'INVALID_CREDENTIALS');
     }
 
+    const user = await ensureAdminRoleIfMatched(ctx.db, ctx, found);
     const tokens = await issueSessionTokens(ctx.db, ctx, user, c.req.header('user-agent'));
     setSessionCookies(c, ctx, tokens.accessToken, tokens.refreshToken);
     const entitlement = await getUserEntitlement(ctx.db, user);
@@ -269,6 +362,132 @@ export function createAuthRoutes(ctx: ServerContext): Hono<AuthEnv> {
       refreshToken: tokens.refreshToken,
       expiresIn: ctx.config.accessTokenTtlSeconds,
       user: toPublicUser(user),
+      entitlement,
+    });
+  });
+
+  app.post('/api/v1/auth/forgot-password', async c => {
+    const body = forgotPasswordSchema.parse(await c.req.json());
+    const email = body.email.toLowerCase();
+    const smtpConfigured = isSmtpConfigured(ctx.config);
+
+    const userRes = await ctx.db.query<{ id: string; email: string }>(
+      `SELECT id, email FROM users WHERE email = $1`,
+      [email]
+    );
+    const user = userRes.rows[0];
+
+    if (user) {
+      const code = generateResetCode();
+      const codeHash = hashRefreshToken(code);
+      const expiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
+
+      await ctx.db.transaction(async tx => {
+        await tx.query(
+          `UPDATE password_reset_tokens
+           SET used_at = NOW()
+           WHERE user_id = $1 AND used_at IS NULL`,
+          [user.id]
+        );
+        await tx.query(
+          `INSERT INTO password_reset_tokens (user_id, code_hash, expires_at)
+           VALUES ($1, $2, $3::timestamptz)`,
+          [user.id, codeHash, expiresAt]
+        );
+      });
+
+      if (smtpConfigured) {
+        await sendPasswordResetEmail(ctx.config, user.email, code);
+      }
+    }
+
+    return c.json({
+      ok: true,
+      smtpConfigured,
+      message: smtpConfigured
+        ? 'If an account matches that email, a 6-digit reset code has been sent.'
+        : 'Password reset emails are not enabled on this deployment.',
+    });
+  });
+
+  app.post('/api/v1/auth/reset-password', async c => {
+    const body = resetPasswordSchema.parse(await c.req.json());
+    const email = body.email.toLowerCase();
+    const providedHash = Buffer.from(hashRefreshToken(body.code), 'hex');
+
+    const resetResult = await ctx.db.transaction(async tx => {
+      const userRes = await tx.query<UserRow>(
+        `SELECT ${USER_COLS} FROM users WHERE email = $1 FOR UPDATE`,
+        [email]
+      );
+      const foundUser = userRes.rows[0];
+      if (!foundUser) {
+        throw new HttpError(400, 'Invalid or expired reset code.', 'INVALID_RESET_CODE');
+      }
+
+      const tokenRes = await tx.query<{
+        id: string;
+        code_hash: string;
+        attempts: number;
+      }>(
+        `SELECT id, code_hash, attempts
+         FROM password_reset_tokens
+         WHERE user_id = $1 AND used_at IS NULL AND expires_at > NOW()
+         ORDER BY created_at DESC
+         LIMIT 1
+         FOR UPDATE`,
+        [foundUser.id]
+      );
+
+      const tokenRow = tokenRes.rows[0];
+      if (!tokenRow || tokenRow.attempts >= 5) {
+        throw new HttpError(400, 'Reset code has expired or exceeded attempts.', 'INVALID_RESET_CODE');
+      }
+
+      const expectedHash = Buffer.from(tokenRow.code_hash, 'hex');
+      const matches =
+        expectedHash.length === providedHash.length && timingSafeEqual(expectedHash, providedHash);
+
+      if (!matches) {
+        await tx.query(
+          `UPDATE password_reset_tokens SET attempts = attempts + 1 WHERE id = $1`,
+          [tokenRow.id]
+        );
+        throw new HttpError(400, 'Incorrect verification code.', 'INVALID_RESET_CODE');
+      }
+
+      const newHash = await hashPassword(body.newPassword);
+      const updatedRes = await tx.query<UserRow>(
+        `UPDATE users
+         SET password_hash = $1,
+             role = CASE WHEN LOWER(email) = $2 THEN 'admin' ELSE role END,
+             updated_at = NOW()
+         WHERE id = $3
+         RETURNING ${USER_COLS}`,
+        [newHash, ctx.config.adminEmail, foundUser.id]
+      );
+      const updatedUser = updatedRes.rows[0] ?? foundUser;
+
+      await tx.query(`UPDATE password_reset_tokens SET used_at = NOW() WHERE id = $1`, [
+        tokenRow.id,
+      ]);
+      await tx.query(
+        `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`,
+        [updatedUser.id]
+      );
+
+      const tokens = await issueSessionTokens(tx, ctx, updatedUser, c.req.header('user-agent'));
+      return { user: updatedUser, tokens };
+    });
+
+    setSessionCookies(c, ctx, resetResult.tokens.accessToken, resetResult.tokens.refreshToken);
+    const entitlement = await getUserEntitlement(ctx.db, resetResult.user);
+
+    return c.json({
+      accessToken: resetResult.tokens.accessToken,
+      refreshToken: resetResult.tokens.refreshToken,
+      expiresIn: ctx.config.accessTokenTtlSeconds,
+      user: toPublicUser(resetResult.user),
       entitlement,
     });
   });
@@ -313,7 +532,6 @@ export function createAuthRoutes(ctx: ServerContext): Hono<AuthEnv> {
       }
 
       if (record.revoked_at) {
-        // Reuse detected: revoke all active sessions for safety
         await tx.query(
           `UPDATE refresh_tokens
            SET revoked_at = NOW()
@@ -332,17 +550,17 @@ export function createAuthRoutes(ctx: ServerContext): Hono<AuthEnv> {
       await tx.query(`UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1`, [record.id]);
 
       const userRes = await tx.query<UserRow>(
-        `SELECT id, email, password_hash, display_name, role,
-                preferred_session_minutes, created_at, updated_at
+        `SELECT ${USER_COLS}
          FROM users
          WHERE id = $1`,
         [record.user_id]
       );
-      const user = userRes.rows[0];
-      if (!user) {
+      const found = userRes.rows[0];
+      if (!found) {
         throw new HttpError(401, 'Account no longer exists.', 'ACCOUNT_NOT_FOUND');
       }
 
+      const user = await ensureAdminRoleIfMatched(tx, ctx, found);
       const tokens = await issueSessionTokens(tx, ctx, user, userAgent);
       return { user, tokens };
     });
@@ -443,6 +661,7 @@ export function createAuthRoutes(ctx: ServerContext): Hono<AuthEnv> {
         email: claims.email,
         emailVerified: claims.emailVerified,
         displayName: body.displayName || claims.name,
+        avatarUrl: claims.picture,
       });
       const tokens = await issueSessionTokens(tx, ctx, user, c.req.header('user-agent'));
       return { user, tokens };
@@ -499,7 +718,11 @@ export function createAuthRoutes(ctx: ServerContext): Hono<AuthEnv> {
 
   app.get('/api/v1/auth/google/callback', async c => {
     if (!ctx.config.googleClientId || !ctx.config.googleClientSecret) {
-      throw new HttpError(503, 'Google OAuth web redirect is not configured.', 'GOOGLE_OAUTH_UNCONFIGURED');
+      throw new HttpError(
+        503,
+        'Google OAuth web redirect is not configured.',
+        'GOOGLE_OAUTH_UNCONFIGURED'
+      );
     }
 
     const code = c.req.query('code') ?? '';
@@ -544,6 +767,7 @@ export function createAuthRoutes(ctx: ServerContext): Hono<AuthEnv> {
         email: claims.email,
         emailVerified: claims.emailVerified,
         displayName: claims.name,
+        avatarUrl: claims.picture,
       });
       const tokens = await issueSessionTokens(tx, ctx, user, c.req.header('user-agent'));
       return { user, tokens };
@@ -555,7 +779,7 @@ export function createAuthRoutes(ctx: ServerContext): Hono<AuthEnv> {
   });
 
   app.get('/api/v1/account', requireAuth(ctx), async c => {
-    const user = c.get('user');
+    const user = await ensureAdminRoleIfMatched(ctx.db, ctx, c.get('user'));
     const [providersRes, entitlement] = await Promise.all([
       ctx.db.query<{ provider: 'apple' | 'google'; provider_email: string | null }>(
         `SELECT provider, provider_email FROM oauth_identities WHERE user_id = $1`,
@@ -584,11 +808,18 @@ export function createAuthRoutes(ctx: ServerContext): Hono<AuthEnv> {
       `UPDATE users
        SET display_name = COALESCE($1, display_name),
            preferred_session_minutes = COALESCE($2, preferred_session_minutes),
+           theme_pref = COALESCE($3, theme_pref),
+           board_preset = COALESCE($4, board_preset),
            updated_at = NOW()
-       WHERE id = $3
-       RETURNING id, email, password_hash, display_name, role,
-                 preferred_session_minutes, created_at, updated_at`,
-      [body.displayName ?? null, body.preferredSessionMinutes ?? null, user.id]
+       WHERE id = $5
+       RETURNING ${USER_COLS}`,
+      [
+        body.displayName ?? null,
+        body.preferredSessionMinutes ?? null,
+        body.themePref ?? null,
+        body.boardPreset ?? null,
+        user.id,
+      ]
     );
     const updated = updatedRes.rows[0] ?? user;
     const entitlement = await getUserEntitlement(ctx.db, updated);
@@ -596,6 +827,113 @@ export function createAuthRoutes(ctx: ServerContext): Hono<AuthEnv> {
     return c.json({
       user: toPublicUser(updated),
       entitlement,
+    });
+  });
+
+  app.post('/api/v1/account/password', requireAuth(ctx), async c => {
+    const user = c.get('user');
+    const body = changePasswordSchema.parse(await c.req.json());
+
+    if (user.password_hash) {
+      if (!body.currentPassword) {
+        throw new HttpError(400, 'Current password is required.', 'CURRENT_PASSWORD_REQUIRED');
+      }
+      const valid = await verifyPassword(body.currentPassword, user.password_hash);
+      if (!valid) {
+        throw new HttpError(401, 'Current password is incorrect.', 'INVALID_CREDENTIALS');
+      }
+    }
+
+    const newHash = await hashPassword(body.newPassword);
+    await ctx.db.query(
+      `UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2`,
+      [newHash, user.id]
+    );
+
+    return c.json({ ok: true, hasPassword: true });
+  });
+
+  app.post('/api/v1/account/avatar', requireAuth(ctx), async c => {
+    const user = c.get('user');
+    const body = avatarUploadSchema.parse(await c.req.json());
+    const match = body.dataUrl.match(AVATAR_DATA_URL_RE);
+    if (!match?.[1] || !match[2]) {
+      throw new HttpError(
+        400,
+        'Profile photo must be a PNG, JPEG, or WebP data URL.',
+        'INVALID_AVATAR_FORMAT'
+      );
+    }
+
+    const mime = match[1];
+    const buf = Buffer.from(match[2], 'base64');
+    if (buf.length === 0 || buf.length > MAX_AVATAR_BYTES) {
+      throw new HttpError(
+        400,
+        'Profile photo exceeds 512 KB maximum size.',
+        'AVATAR_TOO_LARGE'
+      );
+    }
+    if (!isValidImageMagicBytes(mime, buf)) {
+      throw new HttpError(400, 'Invalid image file payload.', 'INVALID_AVATAR_BYTES');
+    }
+
+    const avatarUrl = `/api/v1/avatars/${user.id}?v=${Date.now()}`;
+    const updatedRes = await ctx.db.query<UserRow>(
+      `UPDATE users
+       SET avatar_data = $1,
+           avatar_mime = $2,
+           avatar_url = $3,
+           updated_at = NOW()
+       WHERE id = $4
+       RETURNING ${USER_COLS}`,
+      [buf, mime, avatarUrl, user.id]
+    );
+    const updated = updatedRes.rows[0] ?? { ...user, avatar_url: avatarUrl };
+
+    return c.json({ user: toPublicUser(updated) });
+  });
+
+  app.delete('/api/v1/account/avatar', requireAuth(ctx), async c => {
+    const user = c.get('user');
+    const updatedRes = await ctx.db.query<UserRow>(
+      `UPDATE users
+       SET avatar_data = NULL,
+           avatar_mime = NULL,
+           avatar_url = NULL,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING ${USER_COLS}`,
+      [user.id]
+    );
+    const updated = updatedRes.rows[0] ?? { ...user, avatar_url: null };
+    return c.json({ user: toPublicUser(updated) });
+  });
+
+  app.get('/api/v1/avatars/:userId', async c => {
+    const userId = c.req.param('userId');
+    if (!UUID_RE.test(userId)) {
+      return c.notFound();
+    }
+
+    const res = await ctx.db.query<{
+      avatar_data: Buffer | Uint8Array | null;
+      avatar_mime: string | null;
+    }>(
+      `SELECT avatar_data, avatar_mime FROM users WHERE id = $1`,
+      [userId]
+    );
+    const row = res.rows[0];
+    if (!row?.avatar_data || !row.avatar_mime) {
+      return c.notFound();
+    }
+
+    return new Response(new Uint8Array(row.avatar_data), {
+      status: 200,
+      headers: {
+        'content-type': row.avatar_mime,
+        'cache-control': 'public, max-age=86400',
+      },
     });
   });
 

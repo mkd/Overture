@@ -20,6 +20,9 @@ export class HttpError extends Error {
   }
 }
 
+export type ThemePref = 'dark' | 'light' | 'system';
+export type BoardPreset = 'walnut' | 'slate' | 'olive';
+
 export interface UserRow {
   id: string;
   email: string;
@@ -27,6 +30,9 @@ export interface UserRow {
   display_name: string;
   role: 'user' | 'admin';
   preferred_session_minutes: 5 | 10 | 15;
+  avatar_url?: string | null;
+  theme_pref?: ThemePref;
+  board_preset?: BoardPreset;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -38,6 +44,9 @@ export interface PublicUser {
   role: 'user' | 'admin';
   preferredSessionMinutes: 5 | 10 | 15;
   hasPassword: boolean;
+  avatarUrl: string | null;
+  themePref: ThemePref;
+  boardPreset: BoardPreset;
   createdAt: string;
 }
 
@@ -61,6 +70,11 @@ export function parseJsonField<T>(value: T | string | null | undefined, fallback
 }
 
 export function toPublicUser(row: UserRow): PublicUser {
+  const themePref: ThemePref =
+    row.theme_pref === 'light' || row.theme_pref === 'system' ? row.theme_pref : 'dark';
+  const boardPreset: BoardPreset =
+    row.board_preset === 'slate' || row.board_preset === 'olive' ? row.board_preset : 'walnut';
+
   return {
     id: row.id,
     email: row.email,
@@ -68,6 +82,9 @@ export function toPublicUser(row: UserRow): PublicUser {
     role: row.role,
     preferredSessionMinutes: row.preferred_session_minutes,
     hasPassword: Boolean(row.password_hash),
+    avatarUrl: row.avatar_url ?? null,
+    themePref,
+    boardPreset,
     createdAt: toIso(row.created_at) ?? new Date().toISOString(),
   };
 }

@@ -177,25 +177,34 @@ export function HomeView({
         <div>
           <h1 className="home-title">Welcome back, {user.displayName}</h1>
           <p className="home-subtitle">
-            {entitlement.isPro
-              ? 'Overture Pro · Unlimited repertoires & Hyperion deep MultiPV'
-              : `Free Plan · ${repertoires.length}/${entitlement.limits.maxRepertoires ?? 2} repertoires · ${entitlement.creditsBalance} deep credits`}
+            {entitlement.isLifetime
+              ? 'Lifetime Pro · Unlimited repertoires & deep Hyperion analysis'
+              : entitlement.isPro
+                ? 'Overture Pro · Unlimited repertoires & deep Hyperion analysis'
+                : `Free Plan · ${repertoires.length}/${entitlement.limits.maxRepertoires ?? 2} repertoires · ${entitlement.creditsBalance} deep credits`}
           </p>
         </div>
 
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => {
-            if (!newName.trim()) {
-              setNewName('Ruy Lopez — Morphy & Berlin');
-            }
-            setShowCreate(true);
-          }}
-        >
-          <Plus size={16} />
-          New Repertoire
-        </button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {!entitlement.isPro && (
+            <button type="button" className="btn" onClick={onOpenSettings}>
+              Upgrade to Pro
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              if (!newName.trim()) {
+                setNewName('Ruy Lopez — Morphy & Berlin');
+              }
+              setShowCreate(true);
+            }}
+          >
+            <Plus size={16} />
+            New Repertoire
+          </button>
+        </div>
       </div>
 
       <div className="metrics-grid">

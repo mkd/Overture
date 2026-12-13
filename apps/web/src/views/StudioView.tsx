@@ -25,6 +25,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Chessboard } from '../components/board/Chessboard';
 import { EvalBar, formatEvalScore } from '../components/board/EvalBar';
+import { HyperionBadge } from '../components/HyperionBadge';
 import { ApiError, api } from '../lib/api';
 import type {
   BoardOverlayArrow,
@@ -391,7 +392,7 @@ export function StudioView({
 
   const runHyperion = async (mode: 'quick' | 'deep') => {
     if (sandboxMode) {
-      onToast('Sign in to run server-side Hyperion NNUE analysis.', 'brass');
+      onToast('Sign in to run server-side Hyperion analysis.', 'brass');
       onRequestAuth();
       return;
     }
@@ -803,10 +804,10 @@ export function StudioView({
           {activeTab === 'hyperion' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  Engine: <strong style={{ color: 'var(--text-primary)' }}>{health?.hyperion.version ?? 'Hyperion'}</strong>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-secondary)' }}>
+                  <HyperionBadge version={health?.hyperion.version ?? 'Hyperion'} />
                   {entitlement && !entitlement.isPro && (
-                    <span> · {entitlement.quickAnalysesRemainingToday ?? 0} quick left today · {entitlement.creditsBalance} deep credits</span>
+                    <span>{entitlement.quickAnalysesRemainingToday ?? 0} quick left today · {entitlement.creditsBalance} deep credits</span>
                   )}
                 </div>
 
@@ -897,7 +898,7 @@ export function StudioView({
                     fontSize: 13,
                   }}
                 >
-                  Run Quick or Deep MultiPV analysis on this position using server-side Hyperion NNUE.
+                  Run Quick or Deep MultiPV analysis on this position using server-side Hyperion.
                 </div>
               )}
             </div>

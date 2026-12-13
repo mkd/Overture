@@ -12,7 +12,8 @@ import type {
   SrsRating,
 } from '@overture/core';
 
-export type ThemeMode = 'dark' | 'light';
+export type ThemePref = 'dark' | 'light' | 'system';
+export type ThemeMode = ThemePref;
 export type BoardPreset = 'walnut' | 'slate' | 'olive';
 export type AppView = 'home' | 'studio' | 'drill';
 
@@ -23,12 +24,16 @@ export interface PublicUser {
   role: 'user' | 'admin';
   preferredSessionMinutes: SessionDurationMinutes;
   hasPassword: boolean;
+  avatarUrl: string | null;
+  themePref: ThemePref;
+  boardPreset: BoardPreset;
   createdAt: string;
 }
 
 export interface EffectiveEntitlement {
   tier: 'free' | 'pro';
   isPro: boolean;
+  isLifetime: boolean;
   source: 'stripe' | 'apple' | 'admin' | null;
   status: string;
   currentPeriodEnd: string | null;
@@ -61,6 +66,7 @@ export interface HealthResponse {
   features?: {
     googleAuth: boolean;
     stripe: boolean;
+    smtp?: boolean;
   };
   timestamp: string;
 }

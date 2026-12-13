@@ -32,7 +32,7 @@ export async function resolveAuthUser(c: Context, ctx: ServerContext): Promise<U
 
   const res = await ctx.db.query<UserRow>(
     `SELECT id, email, password_hash, display_name, role, preferred_session_minutes,
-            created_at, updated_at
+            avatar_url, theme_pref, board_preset, created_at, updated_at
      FROM users
      WHERE id = $1`,
     [claims.sub]

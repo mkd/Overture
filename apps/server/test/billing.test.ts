@@ -79,6 +79,8 @@ describe('Billing & Entitlements', () => {
       now,
     });
     expect(adminEnt.isPro).toBe(true);
+    expect(adminEnt.isLifetime).toBe(true);
+    expect(adminEnt.status).toBe('lifetime');
     expect(adminEnt.source).toBe('admin');
   });
 
