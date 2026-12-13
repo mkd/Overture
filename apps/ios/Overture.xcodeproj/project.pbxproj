@@ -170,9 +170,11 @@
 				TargetAttributes = {
 					A50000010000000000000001 = {
 						CreatedOnToolsVersion = 27.2;
+						DevelopmentTeam = U5J85846MA;
 					};
 					A50000020000000000000001 = {
 						CreatedOnToolsVersion = 27.2;
+						DevelopmentTeam = U5J85846MA;
 					};
 				};
 			};
@@ -370,6 +372,7 @@
 				CODE_SIGN_ENTITLEMENTS = Config/Overture.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = U5J85846MA;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Config/Overture-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -395,6 +398,7 @@
 				CODE_SIGN_ENTITLEMENTS = Config/Overture.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = U5J85846MA;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Config/Overture-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -419,6 +423,7 @@
 				CODE_SIGN_ENTITLEMENTS = Config/OvertureWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = U5J85846MA;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Config/OvertureWidgets-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -445,6 +450,7 @@
 				CODE_SIGN_ENTITLEMENTS = Config/OvertureWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = U5J85846MA;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Config/OvertureWidgets-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
