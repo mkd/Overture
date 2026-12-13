@@ -52,13 +52,14 @@ WORKDIR /app
 COPY package.json bun.lock tsconfig.base.json tsconfig.json ./
 COPY packages/core/package.json packages/core/package.json
 COPY apps/server/package.json apps/server/package.json
+COPY apps/web/package.json apps/web/package.json
 
 RUN bun install --frozen-lockfile
 
 COPY packages ./packages
 COPY apps ./apps
 
-RUN if [ -f apps/web/package.json ]; then bun run --cwd apps/web build; fi
+RUN if [ -f apps/web/package.json ]; then bun run --cwd apps/web build && test -f apps/web/dist/index.html; fi
 
 ARG GIT_SHA=unknown
 ENV GIT_SHA=${GIT_SHA}

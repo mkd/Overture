@@ -146,19 +146,26 @@ describe('Overture Hono HTTP routes', () => {
       ok: boolean;
       database: string;
       hyperion: { available: boolean; version: string };
+      features: { googleAuth: boolean; stripe: boolean };
     };
     expect(bodyDirect.ok).toBe(true);
     expect(bodyDirect.database).toBe('ok');
     expect(bodyDirect.hyperion.version).toBe('Hyperion 1.4');
+    expect(bodyDirect.features).toEqual({ googleAuth: false, stripe: false });
 
     const resPrefixed = await app.request('/overture/api/v1/health');
     expect(resPrefixed.status).toBe(200);
+
+    const resUnknownApi = await app.request('/api/v1/does-not-exist');
+    expect(resUnknownApi.status).toBe(404);
+    const unknownBody = (await resUnknownApi.json()) as { code: string };
+    expect(unknownBody.code).toBe('NOT_FOUND');
 
     const resHome = await app.request('/');
     expect(resHome.status).toBe(200);
     const html = await resHome.text();
     expect(html).toContain('Overture');
-    expect(html).toContain('Quiet Mastery');
+    expect(html).toMatch(/Quiet Mastery|\/overture\/assets\//);
   });
 
   test('returns 503 on health when database is unreachable', async () => {

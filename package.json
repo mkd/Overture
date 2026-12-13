@@ -10,7 +10,7 @@
   ],
   "scripts": {
     "test": "bun test packages/ apps/server/test/",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p apps/web/tsconfig.json --noEmit",
     "dev:server": "bun --watch apps/server/src/index.ts",
     "dev:web": "bun run --cwd apps/web dev",
     "build:web": "bun run --cwd apps/web build",

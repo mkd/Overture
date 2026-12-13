@@ -1,7 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, statSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
 import { Hono } from 'hono';
-import { serveStatic } from 'hono/bun';
 import { cors } from 'hono/cors';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { ZodError } from 'zod';
@@ -191,6 +190,10 @@ export function createApp(ctx: ServerContext): Hono {
         gitSha: ctx.config.gitSha,
         database: dbOk ? 'ok' : 'error',
         hyperion: hyperionStatus,
+        features: {
+          googleAuth: Boolean(ctx.config.googleClientId && ctx.config.googleClientSecret),
+          stripe: Boolean(ctx.config.stripeSecretKey),
+        },
         timestamp: new Date().toISOString(),
       },
       dbOk ? 200 : 503
@@ -213,11 +216,34 @@ export function createApp(ctx: ServerContext): Hono {
   const indexHtmlPath = join(webDistDir, 'index.html');
 
   if (existsSync(indexHtmlPath)) {
-    app.use('/assets/*', serveStatic({ root: webDistDir }));
-    app.use('*', serveStatic({ root: webDistDir }));
-    app.get('*', c => {
-      const html = readFileSync(indexHtmlPath, 'utf8');
-      return c.html(html);
+    app.get('*', async c => {
+      const p = c.req.path;
+      const rel = p.replace(/^\/overture(\/|$)/, '/').replace(/^\/+/, '');
+
+      if (rel.length > 0) {
+        const filePath = resolve(webDistDir, rel);
+        if (
+          filePath.startsWith(webDistDir + sep) &&
+          existsSync(filePath) &&
+          statSync(filePath).isFile()
+        ) {
+          const file = Bun.file(filePath);
+          c.header('Content-Type', file.type);
+          if (rel.startsWith('assets/')) {
+            c.header('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            c.header('Cache-Control', 'public, max-age=86400');
+          }
+          return c.body(file);
+        }
+
+        if (rel.startsWith('assets/')) {
+          return c.notFound();
+        }
+      }
+
+      c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+      return c.html(await Bun.file(indexHtmlPath).text());
     });
   } else {
     const landingHtml = renderQuietMasteryLandingHtml(ctx.config.gitSha);
