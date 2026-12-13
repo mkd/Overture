@@ -106,6 +106,11 @@ export function App() {
 
   const [view, setView] = useState<AppView>('studio');
   const [activeRepId, setActiveRepId] = useState<string | null>(null);
+  const [pendingChapterJump, setPendingChapterJump] = useState<{
+    repertoireId: string;
+    chapterId: string;
+    nonce: number;
+  } | null>(null);
   const [drillTarget, setDrillTarget] = useState<{
     repertoireId?: string;
     chapterId?: string;
@@ -453,6 +458,8 @@ export function App() {
           <StudioView
             repertoires={repertoires}
             activeRepertoireId={activeRepId}
+            pendingChapterJump={pendingChapterJump}
+            onConsumeChapterJump={() => setPendingChapterJump(null)}
             onSelectRepertoire={handleSelectRepertoire}
             onWorkspaceChanged={refreshWorkspace}
             sandboxMode={false}
@@ -501,6 +508,11 @@ export function App() {
             onOpenBoard={() => setView('studio')}
             onOpenRepertoire={id => {
               handleSelectRepertoire(id);
+              setView('studio');
+            }}
+            onOpenChapter={(repertoireId, chapterId) => {
+              handleSelectRepertoire(repertoireId);
+              setPendingChapterJump({ repertoireId, chapterId, nonce: Date.now() });
               setView('studio');
             }}
             onStartDrill={opts => {

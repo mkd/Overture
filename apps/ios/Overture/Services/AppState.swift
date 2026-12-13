@@ -91,6 +91,8 @@ public final class AppState {
     public var activeTab: AppTab = .build
     public var drillTarget: DrillTarget?
     public var drillTriggerToken = UUID()
+    public var pendingJumpChapterId: String?
+    public var pendingJumpToken = UUID()
 
     public var settingsPresented = false
     public var settingsTab: SettingsTab = .profile
@@ -368,12 +370,61 @@ public final class AppState {
         )
     }
 
-    /// Ensures a repertoire exists for `side` (auto-creating one smoothly if needed) without resetting board cursor.
-    public func ensureRepertoireId(for side: Side) async throws -> String {
-        if let active = repertoires.first(where: { $0.id == activeRepertoireId && $0.side == side }) {
-            return active.id
+    public func repertoireForSide(_ side: Side) -> RepertoireSummary? {
+        let defaultName = side == .white ? "White Repertoire" : "Black Repertoire"
+        return repertoires.first(where: { $0.side == side && $0.name == defaultName })
+            ?? repertoires.first(where: { $0.side == side })
+    }
+
+    public func openInBuild(
+        side: Side,
+        repertoireId: String? = nil,
+        chapterId: String? = nil
+    ) {
+        if let targetId = repertoireId ?? repertoireForSide(side)?.id {
+            self.activeRepertoireId = targetId
         }
-        if let existing = repertoires.first(where: { $0.side == side }) {
+        self.pendingJumpChapterId = chapterId
+        self.pendingJumpToken = UUID()
+        self.activeTab = .build
+    }
+
+    public func addOpeningToTree(
+        side: Side,
+        name: String,
+        pgn: String
+    ) async throws -> (repertoireId: String, chapterId: String?) {
+        let repId = try await ensureRepertoireId(for: side)
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPgn = pgn.trimmingCharacters(in: .whitespacesAndNewlines)
+        var chapterId: String?
+
+        if !cleanPgn.isEmpty {
+            let res = try await OvertureAPIClient.shared.importPgn(
+                repertoireId: repId,
+                pgn: cleanPgn,
+                chapterName: cleanName.isEmpty ? "Opening" : cleanName
+            )
+            chapterId = res.chapter?.id
+        } else if !cleanName.isEmpty {
+            let created = try await OvertureAPIClient.shared.createChapter(
+                repertoireId: repId,
+                name: cleanName,
+                entryFen: START_CANONICAL_FEN,
+                entryPly: 0,
+                entryMovesUci: []
+            )
+            chapterId = created.id
+        }
+
+        await refreshWorkspace()
+        self.activeRepertoireId = repId
+        return (repId, chapterId)
+    }
+
+    /// Ensures the unified repertoire exists for `side` without resetting board cursor.
+    public func ensureRepertoireId(for side: Side) async throws -> String {
+        if let existing = repertoireForSide(side) {
             activeRepertoireId = existing.id
             return existing.id
         }

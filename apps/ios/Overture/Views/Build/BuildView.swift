@@ -27,6 +27,7 @@ public struct BuildView: View {
     @State private var selectedSide: Side = .white
     @State private var orientation: Side = .white
     @State private var autoSave = false
+    @AppStorage("overture_show_saved_arrows_v1") private var showSavedArrows = true
     @State private var inspectorTab: InspectorTab = .explorer
 
     @State private var detail: RepertoireDetailResponse?
@@ -101,6 +102,10 @@ public struct BuildView: View {
         return activeGraph?.getEdge(fromFen: prevFen, uci: uci)
     }
 
+    private var isSavedPlayerTurn: Bool {
+        isPlayerTurn(fen: currentFen, repertoireSide: selectedSide)
+    }
+
     private var lastMovePair: (from: String, to: String)? {
         guard let from = currentNode.from, let to = currentNode.to else { return nil }
         return (from, to)
@@ -123,6 +128,7 @@ public struct BuildView: View {
 
     private var boardArrows: [BoardOverlayArrow] {
         var out: [BoardOverlayArrow] = []
+        var seen: Set<String> = []
         if let savedArrows = activeEdgeInRepertoire?.arrows {
             for arrow in savedArrows {
                 let style: BoardOverlayArrow.ColorStyle
@@ -131,7 +137,22 @@ public struct BuildView: View {
                 case .crimson: style = .crimson
                 default: style = .brass
                 }
+                seen.insert("\(arrow.from)-\(arrow.to)")
                 out.append(BoardOverlayArrow(from: arrow.from, to: arrow.to, style: style))
+            }
+        }
+        if showSavedArrows {
+            let playerTurn = isSavedPlayerTurn
+            for (idx, edge) in savedOutgoingMoves.prefix(4).enumerated() {
+                let uci = edge.uci
+                guard uci.count >= 4 else { continue }
+                let from = String(uci.prefix(2))
+                let to = String(uci.dropFirst(2).prefix(2))
+                let key = "\(from)-\(to)"
+                guard !seen.contains(key) else { continue }
+                seen.insert(key)
+                let style: BoardOverlayArrow.ColorStyle = playerTurn ? (idx == 0 ? .brass : .brassMuted) : .sage
+                out.append(BoardOverlayArrow(from: from, to: to, style: style))
             }
         }
         if showEngineArrow,
@@ -159,12 +180,12 @@ public struct BuildView: View {
                 .padding(.bottom, 16)
             } else {
                 ScrollView {
-                    VStack(spacing: 14) {
+                    VStack(spacing: 10) {
                         boardColumn
                         inspectorColumn
                     }
                     .padding(.horizontal, 14)
-                    .padding(.bottom, 28)
+                    .padding(.bottom, 24)
                 }
             }
         }
@@ -174,6 +195,9 @@ public struct BuildView: View {
         }
         .onChange(of: appState.activeRepertoireId) { _, newId in
             handleActiveRepertoireChanged(newId)
+        }
+        .onChange(of: appState.pendingJumpToken) { _, _ in
+            consumePendingChapterJumpIfNeeded()
         }
         .onChange(of: currentFen) { _, newFen in
             handlePositionChanged(newFen)
@@ -210,8 +234,8 @@ public struct BuildView: View {
     // MARK: - Board Column
 
     private var boardColumn: some View {
-        VStack(spacing: 10) {
-            // Repertoire & Side Selector Strip
+        VStack(spacing: 8) {
+            // Repertoire Side Toggle + Opening Jumps + Practice
             repertoireToolbar
 
             // Flat Board + Optional Vertical EvalBar (matched height to board)
@@ -238,7 +262,7 @@ public struct BuildView: View {
                         playBoardMove(from: from, to: to, promotion: promo)
                     }
                 )
-                .frame(maxHeight: horizontalSizeClass == .regular ? 520 : 410)
+                .frame(maxHeight: horizontalSizeClass == .regular ? 520 : 390)
                 .onGeometryChange(for: CGFloat.self) { proxy in
                     min(proxy.size.width, proxy.size.height)
                 } action: { newHeight in
@@ -248,8 +272,178 @@ public struct BuildView: View {
                 }
             }
 
-            // Floating Liquid Glass Transport Bar
-            HStack(spacing: 6) {
+            // Docked Saved Moves Bar directly under the board (always visible above the fold)
+            savedMovesDock
+
+            // Compact Unified Transport & Move Breadcrumbs Bar
+            compactTransportAndTrailBar
+        }
+    }
+
+    private var savedMovesDock: some View {
+        HStack(spacing: 8) {
+            if appState.isSandboxMode {
+                Button {
+                    appState.exitGuestToSignIn()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "person.crop.circle.badge.plus")
+                            .font(.caption.weight(.semibold))
+                        Text("Sign in to save your opening lines & arrows")
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(palette.accent)
+                }
+                .buttonStyle(.plain)
+                Spacer()
+            } else {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(isSavedPlayerTurn ? palette.accent : palette.sage)
+                        .frame(width: 7, height: 7)
+                    Text(isSavedPlayerTurn ? "Your move" : "Covered")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(isSavedPlayerTurn ? palette.accent : palette.sage)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                if savedOutgoingMoves.isEmpty {
+                    Text(cursor == 0 ? "Play move" : "End of line")
+                        .font(.caption2)
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(Array(savedOutgoingMoves.enumerated()), id: \.element.id) { idx, edge in
+                                Button {
+                                    playUciMove(edge.uci)
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        if idx == 0 {
+                                            Text("★")
+                                                .font(.system(size: 9, weight: .bold))
+                                                .foregroundStyle(isSavedPlayerTurn ? palette.accent : palette.sage)
+                                        }
+                                        Text(edge.san)
+                                            .font(OvertureTypography.mono(12.5, weight: .bold))
+                                            .foregroundStyle(palette.textPrimary)
+                                    }
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        idx == 0
+                                            ? (isSavedPlayerTurn ? palette.accentSoft : palette.sageSoft)
+                                            : palette.secondary,
+                                        in: Capsule()
+                                    )
+                                    .overlay(
+                                        Capsule().strokeBorder(
+                                            idx == 0
+                                                ? (isSavedPlayerTurn ? palette.accent.opacity(0.45) : palette.sage.opacity(0.45))
+                                                : palette.hairline,
+                                            lineWidth: 1
+                                        )
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button("Open Notes", systemImage: "note.text") {
+                                        playUciMove(edge.uci)
+                                        inspectorTab = .notes
+                                    }
+                                    if detail?.repertoire.side == selectedSide {
+                                        Button("Remove Move", systemImage: "trash", role: .destructive) {
+                                            Task { await deleteSavedEdge(edge) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(minLength: 2)
+
+                HStack(spacing: 5) {
+                    if unsavedMoveCount > 0 {
+                        Button {
+                            Task { await saveCurrentLine() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if savingLine {
+                                    ProgressView().scaleEffect(0.65).tint(palette.accentForeground)
+                                } else {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                }
+                                Text("Save \(unsavedMoveCount)")
+                                    .font(.caption2.weight(.bold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .foregroundStyle(palette.accentForeground)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(palette.accent, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(savingLine)
+                    }
+
+                    Button {
+                        showSavedArrows.toggle()
+                    } label: {
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(showSavedArrows ? palette.accent : palette.textSecondary)
+                            .frame(width: 27, height: 27)
+                            .background(showSavedArrows ? palette.accentSoft : palette.secondary, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Toggle saved move arrows")
+
+                    Button {
+                        autoSave.toggle()
+                        if autoSave && unsavedMoveCount > 0 {
+                            Task { await saveCurrentLine() }
+                        }
+                    } label: {
+                        Image(systemName: autoSave ? "bolt.fill" : "bolt")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(autoSave ? palette.sage : palette.textSecondary)
+                            .frame(width: 27, height: 27)
+                            .background(autoSave ? palette.sageSoft : palette.secondary, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Toggle Auto-Save")
+
+                    Button {
+                        chapterNameDraft = lichessData?.data.opening?.name ?? ""
+                        chapterPromptPresented = true
+                    } label: {
+                        Image(systemName: "bookmark.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.accent)
+                            .frame(width: 27, height: 27)
+                            .background(palette.secondary, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Save Bookmark")
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(palette.elevated, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
+    }
+
+    private var compactTransportAndTrailBar: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 1) {
                 transportButton(icon: "backward.end.fill", label: "Start", disabled: cursor == 0) {
                     jumpToCursor(0)
                 }
@@ -268,21 +462,21 @@ public struct BuildView: View {
                     }
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .overtureGlass(in: Capsule())
 
-            // Horizontal Move Breadcrumb Strip
+            Divider()
+                .frame(height: 18)
+                .overlay(palette.hairline)
+
             moveBreadcrumbs
-
-            // Save Line / Practice Action Row
-            saveActionRow
         }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .overtureGlass(in: Capsule())
     }
 
     private var repertoireToolbar: some View {
         HStack(spacing: 8) {
-            // White / Black Segmented Toggle
+            // Single Unified Side Selector
             HStack(spacing: 2) {
                 sidePill(.white, label: "White")
                 sidePill(.black, label: "Black")
@@ -290,43 +484,52 @@ public struct BuildView: View {
             .padding(3)
             .background(palette.secondary, in: Capsule())
 
-            if !sideRepertoires.isEmpty {
+            if !appState.isSandboxMode, let chapters = detail?.chapters, !chapters.isEmpty {
                 Menu {
-                    ForEach(sideRepertoires) { rep in
+                    Button {
+                        jumpToCursor(0)
+                    } label: {
+                        Label("Starting Position", systemImage: "house")
+                    }
+                    Divider()
+                    ForEach(chapters) { ch in
                         Button {
-                            appState.activeRepertoireId = rep.id
+                            jumpToChapter(ch)
                         } label: {
                             HStack {
-                                Text(rep.name)
-                                if rep.id == detail?.repertoire.id {
+                                Text(ch.name)
+                                if currentFen == ch.entryFen {
                                     Image(systemName: "checkmark")
                                 }
                             }
                         }
                     }
                 } label: {
-                    HStack(spacing: 6) {
-                        Text(detail?.repertoire.side == selectedSide ? detail?.repertoire.name ?? "Select Opening" : (sideRepertoires.first?.name ?? "Select Opening"))
-                            .font(.subheadline.weight(.medium))
+                    HStack(spacing: 5) {
+                        Image(systemName: "bookmark.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(palette.accent)
+                        Text("Openings (\(chapters.count))")
+                            .font(.caption.weight(.medium))
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
                         Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 11))
+                            .font(.system(size: 10))
                             .foregroundStyle(palette.textSecondary)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
                     .background(palette.elevated, in: Capsule())
                     .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 1))
                 }
-            } else {
-                Text(appState.isSandboxMode ? "Guest Explorer" : "Ready to save \(selectedSide.label)")
+            } else if appState.isSandboxMode {
+                Text("Guest Explorer")
                     .font(.caption)
                     .foregroundStyle(palette.textSecondary)
                     .lineLimit(1)
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
             if let repId = detail?.repertoire.id, detail?.repertoire.side == selectedSide {
                 Button {
@@ -335,8 +538,10 @@ public struct BuildView: View {
                     Label("Practice", systemImage: "play.fill")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.accent)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 11)
-                        .padding(.vertical, 7)
+                        .padding(.vertical, 6)
                         .background(palette.accentSoft, in: Capsule())
                 }
                 .buttonStyle(.plain)
@@ -349,17 +554,23 @@ public struct BuildView: View {
         return Button {
             selectedSide = side
             orientation = side
-            if let existing = appState.repertoires.first(where: { $0.side == side }) {
+            if let existing = appState.repertoireForSide(side) {
                 appState.activeRepertoireId = existing.id
+            } else {
+                detail = nil
+                history = [HistoryNode(fen: START_CANONICAL_FEN, san: nil, uci: nil, from: nil, to: nil)]
+                cursor = 0
             }
         } label: {
             HStack(spacing: 5) {
                 Circle()
                     .fill(side == .white ? Color(hex: 0xF4F3EF) : Color(hex: 0x1E2127))
                     .overlay(Circle().strokeBorder(palette.strongBorder, lineWidth: 1))
-                    .frame(width: 10, height: 10)
+                    .frame(width: 9, height: 9)
                 Text(label)
                     .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .foregroundStyle(active ? palette.textPrimary : palette.textSecondary)
             .padding(.horizontal, 10)
@@ -371,17 +582,11 @@ public struct BuildView: View {
 
     private func transportButton(icon: String, label: String, disabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 13, weight: .semibold))
-                if label == "Find Gap" {
-                    Text(label)
-                        .font(.caption2.weight(.semibold))
-                }
-            }
-            .foregroundStyle(disabled ? palette.textSecondary.opacity(0.35) : palette.textPrimary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            Image(systemName: icon)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(disabled ? palette.textSecondary.opacity(0.35) : palette.textPrimary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 5)
         }
         .buttonStyle(.plain)
         .disabled(disabled)
@@ -391,15 +596,15 @@ public struct BuildView: View {
     private var moveBreadcrumbs: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Button {
                         jumpToCursor(0)
                     } label: {
                         Text("Start")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(cursor == 0 ? palette.accent : palette.textSecondary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
                             .background(cursor == 0 ? palette.accentSoft : palette.secondary, in: Capsule())
                     }
                     .buttonStyle(.plain)
@@ -416,24 +621,19 @@ public struct BuildView: View {
                             jumpToCursor(idx)
                         } label: {
                             Text(label)
-                                .font(OvertureTypography.mono(12.5, weight: isCurrent ? .bold : .medium))
+                                .font(OvertureTypography.mono(12, weight: isCurrent ? .bold : .medium))
                                 .foregroundStyle(isCurrent ? palette.accent : palette.textPrimary)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 4)
                                 .background(
                                     isCurrent ? palette.accentSoft : palette.elevated,
-                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(isCurrent ? palette.accent.opacity(0.5) : palette.hairline, lineWidth: 1)
+                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 )
                         }
                         .buttonStyle(.plain)
                         .id(idx)
                     }
                 }
-                .padding(.vertical, 2)
             }
             .onChange(of: cursor) { _, newCursor in
                 withAnimation(.easeOut(duration: 0.2)) {
@@ -443,119 +643,16 @@ public struct BuildView: View {
         }
     }
 
-    private var saveActionRow: some View {
-        HStack(spacing: 10) {
-            Button {
-                Task { await saveCurrentLine() }
-            } label: {
-                HStack(spacing: 6) {
-                    if savingLine {
-                        ProgressView().scaleEffect(0.75).tint(palette.accentForeground)
-                    } else {
-                        Image(systemName: unsavedMoveCount > 0 ? "plus.circle.fill" : "checkmark.circle")
-                    }
-                    Text(
-                        unsavedMoveCount > 0
-                        ? "Save \(unsavedMoveCount) move\(unsavedMoveCount == 1 ? "" : "s") to \(selectedSide.label)"
-                        : (cursor == 0 ? "Play moves to save" : "Line saved")
-                    )
-                    .font(.caption.weight(.semibold))
-                }
-                .foregroundStyle(unsavedMoveCount > 0 ? palette.accentForeground : palette.textSecondary)
-                .padding(.horizontal, 13)
-                .padding(.vertical, 8)
-                .background(
-                    unsavedMoveCount > 0 ? palette.accent : palette.secondary,
-                    in: Capsule()
-                )
-            }
-            .buttonStyle(.plain)
-            .disabled(savingLine || cursor == 0)
-
-            Toggle("Auto-Save", isOn: $autoSave)
-                .toggleStyle(.button)
-                .font(.caption.weight(.semibold))
-                .tint(palette.sage)
-                .onChange(of: autoSave) { _, on in
-                    if on && unsavedMoveCount > 0 && !appState.isSandboxMode {
-                        Task { await saveCurrentLine() }
-                    }
-                }
-
-            Spacer()
-
-            if !appState.isSandboxMode {
-                Button {
-                    chapterNameDraft = lichessData?.data.opening?.name ?? ""
-                    chapterPromptPresented = true
-                } label: {
-                    Image(systemName: "bookmark.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(palette.accent)
-                        .frame(width: 32, height: 32)
-                        .background(palette.secondary, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Save Bookmark")
-            }
-        }
-    }
-
     // MARK: - Inspector Column
 
     private var inspectorColumn: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             Picker("Inspector", selection: $inspectorTab) {
                 ForEach(InspectorTab.allCases, id: \.self) { tab in
                     Text(tab.rawValue).tag(tab)
                 }
             }
             .pickerStyle(.segmented)
-
-            // Your Saved Moves Card (Solid, Flat)
-            if !savedOutgoingMoves.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Your Repertoire Moves")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.textSecondary)
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(savedOutgoingMoves) { edge in
-                                HStack(spacing: 4) {
-                                    Button {
-                                        playUciMove(edge.uci)
-                                    } label: {
-                                        Text(edge.san)
-                                            .font(OvertureTypography.mono(13, weight: .semibold))
-                                            .foregroundStyle(palette.textPrimary)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 6)
-                                    }
-                                    .buttonStyle(.plain)
-
-                                    if !appState.isSandboxMode && detail?.repertoire.side == selectedSide {
-                                        Button {
-                                            Task { await deleteSavedEdge(edge) }
-                                        } label: {
-                                            Image(systemName: "xmark")
-                                                .font(.system(size: 10, weight: .bold))
-                                                .foregroundStyle(palette.textSecondary)
-                                                .padding(.trailing, 8)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                                .background(palette.secondary, in: Capsule())
-                                .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 1))
-                            }
-                        }
-                    }
-                }
-                .padding(14)
-                .background(palette.elevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
-            }
 
             // Selected Inspector Panel
             VStack(alignment: .leading, spacing: 12) {
@@ -857,7 +954,7 @@ public struct BuildView: View {
             detail = fetched
             appState.offlineStore.upsertRepertoireDetail(fetched)
             buildLogger.info("Loaded repertoire \(id, privacy: .public): \(fetched.moves.count) moves")
-            if !preserveCursor {
+            if !consumePendingChapterJumpIfNeeded() && !preserveCursor {
                 selectedSide = fetched.repertoire.side
                 orientation = fetched.repertoire.side
                 history = [HistoryNode(fen: fetched.repertoire.startFen, san: nil, uci: nil, from: nil, to: nil)]
@@ -868,7 +965,7 @@ public struct BuildView: View {
             if let local = appState.offlineStore.loadRepertoireDetail(id: id) {
                 detail = local
                 buildLogger.info("Loaded cached offline repertoire \(id, privacy: .public): \(local.moves.count) moves")
-                if !preserveCursor {
+                if !consumePendingChapterJumpIfNeeded() && !preserveCursor {
                     selectedSide = local.repertoire.side
                     orientation = local.repertoire.side
                     history = [HistoryNode(fen: local.repertoire.startFen, san: nil, uci: nil, from: nil, to: nil)]
@@ -877,6 +974,20 @@ public struct BuildView: View {
             }
         }
         commentDraft = activeEdgeInRepertoire?.comment ?? ""
+    }
+
+    @discardableResult
+    private func consumePendingChapterJumpIfNeeded() -> Bool {
+        guard let targetId = appState.pendingJumpChapterId,
+              let detail,
+              let chapter = detail.chapters.first(where: { $0.id == targetId }) else {
+            return false
+        }
+        appState.pendingJumpChapterId = nil
+        selectedSide = detail.repertoire.side
+        orientation = detail.repertoire.side
+        jumpToChapter(chapter, quiet: true)
+        return true
     }
 
     private func playBoardMove(from: Square, to: Square, promotion: PieceType?) {
@@ -928,13 +1039,14 @@ public struct BuildView: View {
         let clamped = min(max(0, idx), history.count - 1)
         if clamped != cursor {
             cursor = clamped
-            FeedbackEngine.shared.playMove(isCapture: false, isCheck: false)
+            FeedbackEngine.shared.playNavTick()
         }
     }
 
-    private func jumpToChapter(_ ch: ChapterItem) {
-        var nextHistory: [HistoryNode] = [HistoryNode(fen: detail?.repertoire.startFen ?? START_CANONICAL_FEN, san: nil, uci: nil, from: nil, to: nil)]
-        var current = nextHistory[0].fen
+    private func jumpToChapter(_ ch: ChapterItem, quiet: Bool = false) {
+        let rootFen = detail?.repertoire.startFen ?? START_CANONICAL_FEN
+        var nextHistory: [HistoryNode] = [HistoryNode(fen: rootFen, san: nil, uci: nil, from: nil, to: nil)]
+        var current = rootFen
         for uci in ch.entryMovesUci {
             if let played = applyMove(fen: current, move: uci) {
                 nextHistory.append(
@@ -949,9 +1061,14 @@ public struct BuildView: View {
                 current = played.toFen
             }
         }
+        if nextHistory.count == 1 && ch.entryFen != rootFen {
+            nextHistory = [HistoryNode(fen: ch.entryFen, san: nil, uci: nil, from: nil, to: nil)]
+        }
         history = nextHistory
         cursor = nextHistory.count - 1
-        FeedbackEngine.shared.playMove()
+        if !quiet {
+            FeedbackEngine.shared.playNavTick()
+        }
     }
 
     private func jumpToNextGap() {

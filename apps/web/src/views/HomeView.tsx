@@ -1,9 +1,8 @@
-import type { SessionDurationMinutes, Side } from '@overture/core';
+import { START_CANONICAL_FEN, type SessionDurationMinutes, type Side } from '@overture/core';
 import {
   BookOpen,
-  Check,
+  Compass,
   Download,
-  Pencil,
   Play,
   Plus,
   Trash2,
@@ -29,7 +28,8 @@ interface HomeViewProps {
   onRefresh: () => Promise<void>;
   onOpenBoard: () => void;
   onOpenRepertoire: (id: string) => void;
-  onStartDrill: (opts: { repertoireId?: string; durationMinutes: SessionDurationMinutes }) => void;
+  onOpenChapter: (repertoireId: string, chapterId: string) => void;
+  onStartDrill: (opts: { repertoireId?: string; chapterId?: string; durationMinutes: SessionDurationMinutes }) => void;
   onOpenSettings: () => void;
   onToast: (message: string, tone?: 'brass' | 'sage' | 'crimson') => void;
 }
@@ -45,25 +45,22 @@ export function HomeView({
   onRefresh,
   onOpenBoard,
   onOpenRepertoire,
+  onOpenChapter,
   onStartDrill,
   onOpenSettings,
   onToast,
 }: HomeViewProps) {
   const [showCreate, setShowCreate] = useState(false);
-  const [newName, setNewName] = useState('');
+  const [openingName, setOpeningName] = useState('');
   const [newSide, setNewSide] = useState<Side>('white');
   const [starterId, setStarterId] = useState('ruy-lopez');
+  const [customPgn, setCustomPgn] = useState('');
   const [creating, setCreating] = useState(false);
 
   const [importTarget, setImportTarget] = useState<RepertoireSummary | null>(null);
   const [pgnText, setPgnText] = useState('');
   const [chapterName, setChapterName] = useState('');
   const [importing, setImporting] = useState(false);
-
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState('');
-  const [renaming, setRenaming] = useState(false);
 
   const totals = stats?.totals ?? {
     totalPlayerMoves: 0,
@@ -76,41 +73,79 @@ export function HomeView({
 
   const totalSavedMoves = repertoires.reduce((sum, r) => sum + r.moveCount, 0);
 
+  const findTreeForSide = (side: Side): RepertoireSummary | undefined => {
+    const preferredName = side === 'white' ? 'White Repertoire' : 'Black Repertoire';
+    return (
+      repertoires.find(r => r.side === side && r.name === preferredName) ??
+      repertoires.find(r => r.side === side)
+    );
+  };
+
+  const whiteTree = findTreeForSide('white');
+  const blackTree = findTreeForSide('black');
+
   const handleSelectStarter = (id: string) => {
     setStarterId(id);
     const starter = REPERTOIRE_STARTERS.find(s => s.id === id);
     if (starter && starter.id !== 'empty') {
       setNewSide(starter.side);
-      if (!newName.trim() || REPERTOIRE_STARTERS.some(s => s.label.startsWith(newName.trim()))) {
-        setNewName(starter.label.replace(/\s*\((White|Black)\)$/, ''));
-      }
+      setOpeningName(starter.label.replace(/\s*\((White|Black)\)$/, ''));
+      setCustomPgn('');
     }
   };
 
   const handleCreateSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!newName.trim()) return;
+    const cleanName = openingName.trim();
+    if (!cleanName) return;
     setCreating(true);
     try {
-      const created = await api.createRepertoire({
-        name: newName.trim(),
-        side: newSide,
-      });
-      const starter = REPERTOIRE_STARTERS.find(s => s.id === starterId);
-      if (starter?.pgn) {
-        await api.importPgn(created.repertoire.id, { pgn: starter.pgn });
+      const existingTree = findTreeForSide(newSide);
+      let repertoireId: string;
+      if (existingTree) {
+        repertoireId = existingTree.id;
+      } else {
+        const treeName = newSide === 'white' ? 'White Repertoire' : 'Black Repertoire';
+        const created = await api.createRepertoire({ name: treeName, side: newSide });
+        repertoireId = created.repertoire.id;
       }
+
+      const starter = REPERTOIRE_STARTERS.find(s => s.id === starterId);
+      const pgnToImport = customPgn.trim() || starter?.pgn || '';
+      let createdChapterId: string | null = null;
+
+      if (pgnToImport) {
+        const res = await api.importPgn(repertoireId, {
+          pgn: pgnToImport,
+          chapterName: cleanName,
+        });
+        createdChapterId = res.chapter?.id ?? null;
+      } else {
+        const chRes = await api.createChapter(repertoireId, {
+          name: cleanName,
+          entryFen: START_CANONICAL_FEN,
+          entryPly: 0,
+          entryMovesUci: [],
+        });
+        createdChapterId = chRes.chapter.id;
+      }
+
       setShowCreate(false);
-      setNewName('');
+      setOpeningName('');
+      setCustomPgn('');
       await onRefresh();
-      onToast(`Created "${created.repertoire.name}".`, 'sage');
-      onOpenRepertoire(created.repertoire.id);
+      onToast(`Added "${cleanName}" to ${newSide === 'white' ? 'White' : 'Black'} Repertoire.`, 'sage');
+      if (createdChapterId) {
+        onOpenChapter(repertoireId, createdChapterId);
+      } else {
+        onOpenRepertoire(repertoireId);
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 402) {
         onToast(err.message, 'brass');
         onOpenSettings();
       } else {
-        onToast(err instanceof Error ? err.message : 'Failed to create repertoire.', 'crimson');
+        onToast(err instanceof Error ? err.message : 'Failed to add opening.', 'crimson');
       }
     } finally {
       setCreating(false);
@@ -126,11 +161,16 @@ export function HomeView({
         pgn: pgnText,
         chapterName: chapterName.trim() || undefined,
       });
+      const targetRepId = importTarget.id;
+      const jumpChapterId = res.chapter?.id ?? null;
       setImportTarget(null);
       setPgnText('');
       setChapterName('');
       await onRefresh();
       onToast(`Imported ${res.importedMoves} moves (${res.newMoves} new).`, 'sage');
+      if (jumpChapterId) {
+        onOpenChapter(targetRepId, jumpChapterId);
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 402) {
         onToast(err.message, 'brass');
@@ -169,32 +209,202 @@ export function HomeView({
     }
   };
 
-  const handleDeleteRepertoire = async (id: string) => {
+  const handleDeleteChapter = async (repId: string, chapterId: string, name: string) => {
     try {
-      await api.deleteRepertoire(id);
-      setConfirmDeleteId(null);
+      await api.deleteChapter(repId, chapterId);
       await onRefresh();
-      onToast('Repertoire deleted.', 'brass');
+      onToast(`Removed opening "${name}".`, 'brass');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Delete failed.', 'crimson');
+      onToast(err instanceof Error ? err.message : 'Failed to remove opening.', 'crimson');
     }
   };
 
-  const handleRenameSubmit = async (e: FormEvent, id: string) => {
-    e.preventDefault();
-    const trimmed = renameDraft.trim();
-    if (!trimmed) return;
-    setRenaming(true);
-    try {
-      await api.renameRepertoire(id, trimmed);
-      setRenamingId(null);
-      await onRefresh();
-      onToast('Repertoire renamed.', 'sage');
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Rename failed.', 'crimson');
-    } finally {
-      setRenaming(false);
-    }
+  const renderTreeCard = (side: Side, rep: RepertoireSummary | undefined) => {
+    const title = side === 'white' ? 'White Repertoire' : 'Black Repertoire';
+    const chapters = rep?.chapters ?? [];
+
+    return (
+      <div key={side} className="card rep-card">
+        <div className="rep-card-top">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: 1 }}>
+            <span className={`rep-side-chip ${side}`} title={title}>
+              {side === 'white' ? '♔' : '♚'}
+            </span>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ fontSize: 17, fontWeight: 600 }}>{title}</div>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                {rep ? (
+                  <>
+                    <span className="tabular">{rep.moveCount}</span> moves · {chapters.length}{' '}
+                    opening{chapters.length === 1 ? '' : 's'}
+                  </>
+                ) : (
+                  'No moves saved yet'
+                )}
+              </div>
+            </div>
+          </div>
+
+          {rep &&
+            (rep.metrics.movesDue > 0 ? (
+              <span className="badge badge-brass tabular">{rep.metrics.movesDue} due</span>
+            ) : (
+              <span className="badge badge-sage">Caught up</span>
+            ))}
+        </div>
+
+        {rep ? (
+          <>
+            <div className="rep-stats-row">
+              <div>
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Moves</div>
+                <div className="tabular" style={{ fontWeight: 500 }}>
+                  {rep.metrics.totalPlayerMoves}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Mastered</div>
+                <div className="tabular" style={{ fontWeight: 500 }}>
+                  {rep.metrics.positionsMastered}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Lines</div>
+                <div className="tabular" style={{ fontWeight: 500 }}>
+                  {rep.metrics.linesMemorized}/{rep.metrics.linesTotal}
+                </div>
+              </div>
+            </div>
+
+            {chapters.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)', fontWeight: 600 }}>
+                  Saved Openings
+                </div>
+                {chapters.map(ch => (
+                  <div key={ch.id} className="move-row" style={{ padding: '7px 10px' }}>
+                    <button
+                      type="button"
+                      className="move-row-main"
+                      onClick={() => onOpenChapter(rep.id, ch.id)}
+                    >
+                      <span style={{ fontWeight: 500, fontSize: 13 }}>{ch.name}</span>
+                      {ch.entryPly > 0 && (
+                        <span className="badge tabular" style={{ fontSize: 10 }}>
+                          Move {Math.ceil(ch.entryPly / 2)}
+                        </span>
+                      )}
+                    </button>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        title={`Explore ${ch.name}`}
+                        onClick={() => onOpenChapter(rep.id, ch.id)}
+                      >
+                        <Compass size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        title={`Practice ${ch.name}`}
+                        onClick={() =>
+                          onStartDrill({
+                            repertoireId: rep.id,
+                            chapterId: ch.id,
+                            durationMinutes: user.preferredSessionMinutes,
+                          })
+                        }
+                      >
+                        <Play size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        title={`Remove ${ch.name}`}
+                        onClick={() => void handleDeleteChapter(rep.id, ch.id, ch.name)}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="rep-actions">
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => onOpenRepertoire(rep.id)}
+                >
+                  <BookOpen size={14} />
+                  Open Board
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() =>
+                    onStartDrill({
+                      repertoireId: rep.id,
+                      durationMinutes: user.preferredSessionMinutes,
+                    })
+                  }
+                >
+                  <Play size={14} />
+                  Practice
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  title="Import PGN into this tree"
+                  onClick={() => setImportTarget(rep)}
+                >
+                  <Upload size={13} />
+                  PGN
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  title="Export PGN"
+                  onClick={() => void handleExportPgn(rep)}
+                >
+                  <Download size={13} />
+                </button>
+              </div>
+            </div>
+          </>
+        ) : (
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={onOpenBoard}>
+              Open Board
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                setNewSide(side);
+                setStarterId(side === 'white' ? 'ruy-lopez' : 'sicilian-najdorf');
+                setOpeningName(
+                  side === 'white'
+                    ? 'Ruy Lopez — Morphy & Berlin'
+                    : 'Sicilian Najdorf — 6.Be3 & 6.Bg5'
+                );
+                setCustomPgn('');
+                setShowCreate(true);
+              }}
+            >
+              <Plus size={14} />
+              Add Opening
+            </button>
+          </div>
+        )}
+      </div>
+    );
   };
 
   return (
@@ -214,14 +424,15 @@ export function HomeView({
             type="button"
             className="btn btn-primary"
             onClick={() => {
-              if (!newName.trim()) {
-                setNewName('Ruy Lopez — Morphy & Berlin');
-              }
+              setStarterId('ruy-lopez');
+              setNewSide('white');
+              setOpeningName('Ruy Lopez — Morphy & Berlin');
+              setCustomPgn('');
               setShowCreate(true);
             }}
           >
             <Plus size={16} />
-            New Repertoire
+            Add Opening
           </button>
         </div>
       </div>
@@ -272,204 +483,10 @@ export function HomeView({
         <div className="card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-secondary)' }}>
           Loading repertoires…
         </div>
-      ) : repertoires.length === 0 ? (
-        <div className="card" style={{ padding: 36, textAlign: 'center' }}>
-          <h2 className="wordmark" style={{ fontSize: 30, margin: '0 0 8px' }}>
-            Build your opening repertoire
-          </h2>
-          <p style={{ color: 'var(--text-secondary)', maxWidth: 440, margin: '0 auto 20px' }}>
-            Play moves directly on the board, import a PGN, or pick a starter opening for White or Black.
-          </p>
-          <div style={{ display: 'flex', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <button type="button" className="btn btn-primary" onClick={onOpenBoard}>
-              Open Board
-            </button>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => {
-                setNewName('Ruy Lopez — Morphy & Berlin');
-                setShowCreate(true);
-              }}
-            >
-              <Plus size={16} />
-              New Repertoire
-            </button>
-          </div>
-        </div>
       ) : (
         <div className="repertoire-grid">
-          {repertoires.map(rep => (
-            <div key={rep.id} className="card rep-card">
-              <div className="rep-card-top">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: 1 }}>
-                  <span className={`rep-side-chip ${rep.side}`} title={`${rep.side} repertoire`}>
-                    {rep.side === 'white' ? '♔' : '♚'}
-                  </span>
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    {renamingId === rep.id ? (
-                      <form
-                        onSubmit={e => void handleRenameSubmit(e, rep.id)}
-                        style={{ display: 'flex', alignItems: 'center', gap: 6 }}
-                      >
-                        <input
-                          className="input"
-                          style={{ padding: '4px 8px', fontSize: 13 }}
-                          autoFocus
-                          maxLength={100}
-                          value={renameDraft}
-                          onChange={e => setRenameDraft(e.target.value)}
-                          onKeyDown={e => {
-                            if (e.key === 'Escape') setRenamingId(null);
-                          }}
-                        />
-                        <button
-                          type="submit"
-                          className="icon-btn"
-                          style={{ width: 28, height: 28 }}
-                          title="Save name"
-                          disabled={renaming}
-                        >
-                          <Check size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          style={{ width: 28, height: 28 }}
-                          title="Cancel"
-                          onClick={() => setRenamingId(null)}
-                        >
-                          <X size={13} />
-                        </button>
-                      </form>
-                    ) : (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <span
-                          style={{
-                            fontSize: 16,
-                            fontWeight: 600,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {rep.name}
-                        </span>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          style={{ padding: '3px 5px' }}
-                          title="Rename repertoire"
-                          aria-label={`Rename ${rep.name}`}
-                          onClick={() => {
-                            setRenamingId(rep.id);
-                            setRenameDraft(rep.name);
-                          }}
-                        >
-                          <Pencil size={12} />
-                        </button>
-                      </div>
-                    )}
-                    <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                      {rep.side === 'white' ? 'White' : 'Black'} · {rep.chapterCount} chapters ·{' '}
-                      <span className="tabular">{rep.moveCount}</span> moves
-                    </div>
-                  </div>
-                </div>
-
-                {rep.metrics.movesDue > 0 ? (
-                  <span className="badge badge-brass tabular">{rep.metrics.movesDue} due</span>
-                ) : (
-                  <span className="badge badge-sage">Caught up</span>
-                )}
-              </div>
-
-              <div className="rep-stats-row">
-                <div>
-                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Moves</div>
-                  <div className="tabular" style={{ fontWeight: 500 }}>
-                    {rep.metrics.totalPlayerMoves}
-                  </div>
-                </div>
-                <div>
-                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Mastered</div>
-                  <div className="tabular" style={{ fontWeight: 500 }}>
-                    {rep.metrics.positionsMastered}
-                  </div>
-                </div>
-                <div>
-                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Lines</div>
-                  <div className="tabular" style={{ fontWeight: 500 }}>
-                    {rep.metrics.linesMemorized}/{rep.metrics.linesTotal}
-                  </div>
-                </div>
-              </div>
-
-              <div className="rep-actions">
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => onOpenRepertoire(rep.id)}
-                  >
-                    <BookOpen size={14} />
-                    Open Board
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() =>
-                      onStartDrill({
-                        repertoireId: rep.id,
-                        durationMinutes: user.preferredSessionMinutes,
-                      })
-                    }
-                  >
-                    <Play size={14} />
-                    Practice
-                  </button>
-                </div>
-
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    title="Import PGN"
-                    onClick={() => setImportTarget(rep)}
-                  >
-                    <Upload size={13} />
-                    PGN
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    title="Export PGN"
-                    onClick={() => void handleExportPgn(rep)}
-                  >
-                    <Download size={13} />
-                  </button>
-                  {confirmDeleteId === rep.id ? (
-                    <button
-                      type="button"
-                      className="btn btn-danger btn-sm"
-                      onClick={() => void handleDeleteRepertoire(rep.id)}
-                    >
-                      Confirm
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      title="Delete repertoire"
-                      onClick={() => setConfirmDeleteId(rep.id)}
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          ))}
+          {renderTreeCard('white', whiteTree)}
+          {renderTreeCard('black', blackTree)}
         </div>
       )}
 
@@ -477,7 +494,7 @@ export function HomeView({
         <div className="modal-backdrop" onClick={() => setShowCreate(false)}>
           <div className="modal-sheet" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
-              <h2 className="modal-title">New Repertoire</h2>
+              <h2 className="modal-title">Add Opening</h2>
               <button
                 type="button"
                 className="icon-btn"
@@ -505,34 +522,47 @@ export function HomeView({
               </label>
 
               <label className="field">
-                <span className="field-label">Name</span>
+                <span className="field-label">Opening Name</span>
                 <input
                   className="input"
                   required
                   placeholder="e.g. Sicilian Najdorf"
-                  value={newName}
-                  onChange={e => setNewName(e.target.value)}
+                  value={openingName}
+                  onChange={e => setOpeningName(e.target.value)}
                 />
               </label>
 
               <label className="field">
-                <span className="field-label">Side</span>
+                <span className="field-label">Side Tree</span>
                 <select
                   className="select"
                   value={newSide}
                   onChange={e => setNewSide(e.target.value as Side)}
                 >
-                  <option value="white">White</option>
-                  <option value="black">Black</option>
+                  <option value="white">White Repertoire</option>
+                  <option value="black">Black Repertoire</option>
                 </select>
               </label>
+
+              {starterId === 'empty' && (
+                <label className="field">
+                  <span className="field-label">Optional PGN</span>
+                  <textarea
+                    className="textarea tabular"
+                    rows={5}
+                    placeholder="1. e4 c5 2. Nf3 d6 3. d4 cxd4 4. Nxd4 Nf6 5. Nc3 a6 *"
+                    value={customPgn}
+                    onChange={e => setCustomPgn(e.target.value)}
+                  />
+                </label>
+              )}
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 6 }}>
                 <button type="button" className="btn" onClick={() => setShowCreate(false)}>
                   Cancel
                 </button>
                 <button type="submit" className="btn btn-primary" disabled={creating}>
-                  {creating ? 'Creating…' : 'Create & Open Board'}
+                  {creating ? 'Adding…' : 'Add & Explore'}
                 </button>
               </div>
             </form>
@@ -557,14 +587,15 @@ export function HomeView({
 
             <form className="auth-form" onSubmit={handleImportSubmit}>
               <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-                Target: <strong style={{ color: 'var(--text-primary)' }}>{importTarget.name}</strong>
+                Merging into:{' '}
+                <strong style={{ color: 'var(--text-primary)' }}>{importTarget.name}</strong>
               </div>
 
               <label className="field">
-                <span className="field-label">Optional Bookmark Name</span>
+                <span className="field-label">Opening / Bookmark Name</span>
                 <input
                   className="input"
-                  placeholder="e.g. Mainline 6.Be3"
+                  placeholder="e.g. Sicilian Najdorf"
                   value={chapterName}
                   onChange={e => setChapterName(e.target.value)}
                 />

@@ -10,6 +10,7 @@ import {
 } from '@overture/core';
 import {
   ArrowUpDown,
+  ArrowUpRight,
   BookmarkPlus,
   Check,
   ChevronLeft,
@@ -33,11 +34,12 @@ import { HyperionBadge } from '../components/HyperionBadge';
 import { Chessboard } from '../components/board/Chessboard';
 import { EvalBar, formatEvalScore } from '../components/board/EvalBar';
 import { ApiError, api } from '../lib/api';
-import { playMoveSound } from '../lib/sound';
+import { playMoveSound, playNavTickSound } from '../lib/sound';
 import { REPERTOIRE_STARTERS, importStarterRepertoire } from '../lib/starters';
 import type {
   BoardOverlayArrow,
   BoardPreset,
+  ChapterItem,
   EffectiveEntitlement,
   HealthResponse,
   HyperionAnalysisResponse,
@@ -50,6 +52,8 @@ import type {
 interface StudioViewProps {
   repertoires: RepertoireSummary[];
   activeRepertoireId: string | null;
+  pendingChapterJump?: { repertoireId: string; chapterId: string; nonce: number } | null;
+  onConsumeChapterJump?: () => void;
   onSelectRepertoire: (id: string | null) => void;
   onWorkspaceChanged: () => Promise<void>;
   sandboxMode: boolean;
@@ -153,6 +157,8 @@ const SYMBOL_OPTIONS = [
 export function StudioView({
   repertoires,
   activeRepertoireId,
+  pendingChapterJump,
+  onConsumeChapterJump,
   onSelectRepertoire,
   onWorkspaceChanged,
   sandboxMode,
@@ -173,6 +179,13 @@ export function StudioView({
   const [selectedSide, setSelectedSide] = useState<Side>(initialSide);
   const [orientation, setOrientation] = useState<Side>(initialSide);
   const [autoSave, setAutoSave] = useState(false);
+  const [showSavedArrows, setShowSavedArrows] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('overture_saved_arrows_v1') !== 'off';
+    } catch {
+      return true;
+    }
+  });
   const [activeTab, setActiveTab] = useState<'explorer' | 'hyperion' | 'notes'>('explorer');
 
   const [history, setHistory] = useState<HistoryNode[]>([{ fen: START_CANONICAL_FEN }]);
@@ -213,6 +226,45 @@ export function StudioView({
     [selectedSide]
   );
 
+  useEffect(() => {
+    try {
+      localStorage.setItem('overture_saved_arrows_v1', showSavedArrows ? 'on' : 'off');
+    } catch {
+      // ignore storage errors
+    }
+  }, [showSavedArrows]);
+
+  const jumpToChapter = useCallback(
+    (ch: ChapterItem, repStartFen?: CanonicalFen, quiet = false) => {
+      const rootFen = repStartFen ?? detail?.repertoire.startFen ?? START_CANONICAL_FEN;
+      const trail: HistoryNode[] = [{ fen: rootFen }];
+      let current = rootFen;
+      for (const uci of ch.entryMovesUci) {
+        const played = applyMove(current, uci);
+        if (!played) break;
+        trail.push({
+          fen: played.toFen,
+          san: played.san,
+          uci: played.uci,
+          from: played.uci.slice(0, 2),
+          to: played.uci.slice(2, 4),
+        });
+        current = played.toFen;
+      }
+      if (trail.length === 1 && ch.entryFen !== rootFen) {
+        setHistory([{ fen: ch.entryFen }]);
+        setCursor(0);
+      } else {
+        setHistory(trail);
+        setCursor(trail.length - 1);
+      }
+      if (!quiet) {
+        playNavTickSound();
+      }
+    },
+    [detail?.repertoire.startFen]
+  );
+
   const loadRepertoire = useCallback(
     async (id: string, preserveCursor = false) => {
       setLoading(true);
@@ -233,6 +285,16 @@ export function StudioView({
     },
     [onToast]
   );
+
+  useEffect(() => {
+    if (sandboxMode || !detail || !pendingChapterJump) return;
+    if (detail.repertoire.id !== pendingChapterJump.repertoireId) return;
+    const ch = detail.chapters.find(c => c.id === pendingChapterJump.chapterId);
+    if (ch) {
+      jumpToChapter(ch, detail.repertoire.startFen, true);
+    }
+    onConsumeChapterJump?.();
+  }, [sandboxMode, detail, pendingChapterJump, jumpToChapter, onConsumeChapterJump]);
 
   useEffect(() => {
     if (sandboxMode || !activeRepertoireId) {
@@ -353,13 +415,24 @@ export function StudioView({
 
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        setCursor(c => Math.max(0, c - 1));
+        setCursor(c => {
+          const next = Math.max(0, c - 1);
+          if (next !== c) playNavTickSound();
+          return next;
+        });
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        setCursor(c => Math.min(history.length - 1, c + 1));
+        setCursor(c => {
+          const next = Math.min(history.length - 1, c + 1);
+          if (next !== c) playNavTickSound();
+          return next;
+        });
       } else if (e.key === 'Home') {
         e.preventDefault();
-        setCursor(0);
+        setCursor(c => {
+          if (c !== 0) playNavTickSound();
+          return 0;
+        });
       } else if (e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setOrientation(o => (o === 'white' ? 'black' : 'white'));
@@ -533,10 +606,19 @@ export function StudioView({
     try {
       const result = await importStarterRepertoire(starterId, repertoires, detail?.repertoire.id);
       if (!result) return;
+      const fresh = await api.getRepertoire(result.repertoireId);
+      setDetail(fresh);
       setSelectedSide(result.side);
       setOrientation(result.side);
+      skipNextResetRef.current = result.repertoireId;
       onSelectRepertoire(result.repertoireId);
-      await loadRepertoire(result.repertoireId, false);
+      if (result.chapterId) {
+        const ch = fresh.chapters.find(c => c.id === result.chapterId);
+        if (ch) jumpToChapter(ch, fresh.repertoire.startFen, true);
+      } else {
+        setHistory([{ fen: fresh.repertoire.startFen }]);
+        setCursor(0);
+      }
       await onWorkspaceChanged();
       onToast(`Loaded ${result.label}.`, 'sage');
     } catch (err) {
@@ -772,17 +854,29 @@ export function StudioView({
     void runHyperion(step.targetDepth);
   };
 
+  const isSavedPlayerTurn = useMemo(
+    () => isPlayerTurn(currentFen, selectedSide),
+    [currentFen, selectedSide]
+  );
+
   const boardArrows: BoardOverlayArrow[] = useMemo(() => {
     const out: BoardOverlayArrow[] = [];
+    const seen = new Set<string>();
     for (const arrow of activeEdge?.arrows ?? []) {
       out.push(arrow);
+      seen.add(`${arrow.from}-${arrow.to}`);
     }
-    if (activeTab === 'explorer') {
-      outgoingMoves.slice(0, 2).forEach((edge, idx) => {
+    if (showSavedArrows) {
+      outgoingMoves.slice(0, 4).forEach((edge, idx) => {
+        const from = edge.uci.slice(0, 2);
+        const to = edge.uci.slice(2, 4);
+        const key = `${from}-${to}`;
+        if (seen.has(key)) return;
+        seen.add(key);
         out.push({
-          from: edge.uci.slice(0, 2),
-          to: edge.uci.slice(2, 4),
-          color: idx === 0 ? 'sage' : 'brass',
+          from,
+          to,
+          color: isSavedPlayerTurn ? (idx === 0 ? 'brass' : 'brass-muted') : 'sage',
         });
       });
     }
@@ -794,16 +888,10 @@ export function StudioView({
       });
     }
     return out;
-  }, [activeEdge?.arrows, activeTab, outgoingMoves, showEngineArrow, analysis?.bestMoveUci]);
+  }, [activeEdge?.arrows, showSavedArrows, outgoingMoves, isSavedPlayerTurn, showEngineArrow, analysis?.bestMoveUci]);
 
   const primaryEvalLine = analysis?.lines[0] ?? null;
   const nextDepthStep = analysis ? getNextDepthStep(analysis, entitlement) : null;
-  const activeRepDisplayName =
-    detail &&
-    detail.repertoire.name !== 'White Repertoire' &&
-    detail.repertoire.name !== 'Black Repertoire'
-      ? detail.repertoire.name
-      : null;
 
   return (
     <div className="studio-layout">
@@ -826,6 +914,66 @@ export function StudioView({
           />
         </div>
 
+        {/* Always-Visible Saved Moves Dock directly beneath the board */}
+        {!sandboxMode && (
+          <div className="saved-moves-dock">
+            <div className="saved-moves-dock-left">
+              <span
+                className={`dock-status-label ${isSavedPlayerTurn ? 'brass' : 'sage'}`}
+                title={isSavedPlayerTurn ? 'Saved replies for your side' : 'Covered opponent responses'}
+              >
+                <span className="dock-dot" aria-hidden="true" />
+                {isSavedPlayerTurn ? 'Your move' : 'Covered'}
+              </span>
+
+              <div className="saved-moves-strip">
+                {outgoingMoves.length > 0 ? (
+                  outgoingMoves.map((edge, idx) => (
+                    <button
+                      key={edge.id}
+                      type="button"
+                      className={`saved-move-chip ${idx === 0 ? 'main' : ''} ${
+                        isSavedPlayerTurn ? 'brass' : 'sage'
+                      }`}
+                      onClick={() => void playMoveInput(edge.uci, false)}
+                    >
+                      {idx === 0 && <span className="chip-star">★</span>}
+                      <span className="tabular">{edge.san}</span>
+                    </button>
+                  ))
+                ) : (
+                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                    {cursor === 0 ? 'Play first move' : 'End of line'}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="saved-moves-dock-actions">
+              {hasUnsavedInCurrentLine && !autoSave && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary btn-pill"
+                  disabled={savingLine}
+                  onClick={() => void saveHistoryPath(history, cursor)}
+                >
+                  <Plus size={12} />
+                  {savingLine ? 'Saving…' : 'Save'}
+                </button>
+              )}
+              <button
+                type="button"
+                className={`btn btn-sm btn-pill ${showSavedArrows ? 'btn-primary' : ''}`}
+                title="Toggle saved move arrows on the board"
+                onClick={() => setShowSavedArrows(v => !v)}
+              >
+                <ArrowUpRight size={13} />
+                Arrows
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="board-transport">
           <div className="transport-group">
             <button
@@ -833,7 +981,10 @@ export function StudioView({
               className="icon-btn"
               title="Start position (Home)"
               disabled={cursor === 0}
-              onClick={() => setCursor(0)}
+              onClick={() => {
+                setCursor(0);
+                playNavTickSound();
+              }}
             >
               <ChevronsLeft size={16} />
             </button>
@@ -842,7 +993,10 @@ export function StudioView({
               className="icon-btn"
               title="Back (←)"
               disabled={cursor === 0}
-              onClick={() => setCursor(c => Math.max(0, c - 1))}
+              onClick={() => {
+                setCursor(c => Math.max(0, c - 1));
+                playNavTickSound();
+              }}
             >
               <ChevronLeft size={16} />
             </button>
@@ -851,7 +1005,10 @@ export function StudioView({
               className="icon-btn"
               title="Forward (→)"
               disabled={cursor >= history.length - 1}
-              onClick={() => setCursor(c => Math.min(history.length - 1, c + 1))}
+              onClick={() => {
+                setCursor(c => Math.min(history.length - 1, c + 1));
+                playNavTickSound();
+              }}
             >
               <ChevronRight size={16} />
             </button>
@@ -927,24 +1084,33 @@ export function StudioView({
               </button>
             </div>
 
-            {!sandboxMode && sideRepertoires.length > 1 ? (
+            {!sandboxMode && detail && detail.chapters.length > 0 && (
               <select
                 className="select select-compact"
-                aria-label="Select repertoire"
-                value={detail?.repertoire.id ?? sideRepertoires[0]?.id ?? ''}
-                onChange={e => onSelectRepertoire(e.target.value)}
+                aria-label="Jump to saved opening"
+                value=""
+                onChange={e => {
+                  const id = e.target.value;
+                  if (id === '__start__') {
+                    setHistory([{ fen: detail.repertoire.startFen }]);
+                    setCursor(0);
+                    playNavTickSound();
+                    return;
+                  }
+                  const ch = detail.chapters.find(c => c.id === id);
+                  if (ch) jumpToChapter(ch, detail.repertoire.startFen);
+                }}
               >
-                {sideRepertoires.map(rep => (
-                  <option key={rep.id} value={rep.id}>
-                    {rep.name}
+                <option value="" disabled>
+                  Openings ({detail.chapters.length})
+                </option>
+                <option value="__start__">Starting Position</option>
+                {detail.chapters.map(ch => (
+                  <option key={ch.id} value={ch.id}>
+                    {ch.name}
                   </option>
                 ))}
               </select>
-            ) : (
-              !sandboxMode &&
-              activeRepDisplayName && (
-                <span className="badge">{activeRepDisplayName}</span>
-              )
             )}
           </div>
 
@@ -979,7 +1145,10 @@ export function StudioView({
             <button
               type="button"
               className={`crumb-btn ${cursor === 0 ? 'active' : ''}`}
-              onClick={() => setCursor(0)}
+              onClick={() => {
+                setCursor(0);
+                playNavTickSound();
+              }}
             >
               Start
             </button>
@@ -990,7 +1159,10 @@ export function StudioView({
                   key={`${node.fen}-${stepIdx}`}
                   type="button"
                   className={`crumb-btn ${cursor === stepIdx ? 'active' : ''}`}
-                  onClick={() => setCursor(stepIdx)}
+                  onClick={() => {
+                    setCursor(stepIdx);
+                    playNavTickSound();
+                  }}
                 >
                   {idx % 2 === 0 ? `${Math.floor(idx / 2) + 1}. ` : ''}
                   {node.san}
@@ -1541,10 +1713,7 @@ export function StudioView({
                           <button
                             type="button"
                             className="chapter-pill-main"
-                            onClick={() => {
-                              setHistory([{ fen: ch.entryFen }]);
-                              setCursor(0);
-                            }}
+                            onClick={() => jumpToChapter(ch)}
                           >
                             {ch.name}
                           </button>

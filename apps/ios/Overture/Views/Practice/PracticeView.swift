@@ -715,12 +715,16 @@ public struct PracticeView: View {
         defer { importingStarterId = nil }
         do {
             let cleanTitle = starter.title.components(separatedBy: " — ").first ?? starter.title
-            let created = try await OvertureAPIClient.shared.createRepertoire(name: cleanTitle, side: starter.side)
-            _ = try await OvertureAPIClient.shared.importPgn(repertoireId: created.repertoire.id, pgn: starter.pgn, chapterName: cleanTitle)
-            await appState.refreshWorkspace()
-            selectedRepId = created.repertoire.id
-            expandedRepIds.insert(created.repertoire.id)
-            await ensureDetailCached(created.repertoire.id)
+            let added = try await appState.addOpeningToTree(
+                side: starter.side,
+                name: cleanTitle,
+                pgn: starter.pgn
+            )
+            selectedRepId = added.repertoireId
+            selectedChapterId = added.chapterId
+            expandedRepIds.insert(added.repertoireId)
+            detailCache.removeValue(forKey: added.repertoireId)
+            await ensureDetailCached(added.repertoireId)
             appState.showToast("Added \(cleanTitle).", tone: .sage)
         } catch {
             appState.showToast(error.localizedDescription, tone: .crimson)

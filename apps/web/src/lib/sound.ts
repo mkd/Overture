@@ -133,6 +133,18 @@ export function playMoveSound(san?: string): void {
   }
 }
 
+export function playNavTickSound(): void {
+  if (!isSoundEnabled()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  try {
+    playWoodTap(ctx, 0, 760, 210, 0.075);
+  } catch {
+    // ignore audio failure
+  }
+}
+
 export function playErrorSound(): void {
   if (!isSoundEnabled()) return;
   const ctx = getAudioContext();

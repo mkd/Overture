@@ -1,6 +1,7 @@
 import { createApp } from './app';
 import { loadConfig } from './config';
 import { createPostgresClient } from './db/client';
+import { consolidateUnifiedSideRepertoires } from './db/consolidate';
 import { runMigrationsWithRetry } from './db/migrate';
 import { HyperionPool } from './engine/hyperion-pool';
 
@@ -13,6 +14,7 @@ async function main() {
   if (applied.length > 0) {
     console.log(`[overture-server] Applied migrations: ${applied.join(', ')}`);
   }
+  await consolidateUnifiedSideRepertoires(db);
 
   const hyperion = new HyperionPool({
     binPath: config.hyperionBin,

@@ -387,7 +387,12 @@ export const api = {
   async importPgn(
     repertoireId: string,
     params: { pgn: string; chapterName?: string }
-  ): Promise<{ importedMoves: number; newMoves: number; warnings: string[] }> {
+  ): Promise<{
+    importedMoves: number;
+    newMoves: number;
+    warnings: string[];
+    chapter?: ChapterItem | null;
+  }> {
     return requestJson(`/repertoires/${encodeURIComponent(repertoireId)}/import-pgn`, {
       method: 'POST',
       body: params,

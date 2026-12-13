@@ -16,6 +16,7 @@ import {
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { requireAuth, type AuthEnv } from '../auth/middleware';
+import { computePgnEntryPosition } from './tabiya';
 import {
   FREE_MAX_REPERTOIRES,
   FREE_MAX_TOTAL_MOVES,
@@ -335,11 +336,12 @@ export function createRepertoireRoutes(ctx: ServerContext): Hono<AuthEnv> {
 
     const repIds = repsRes.rows.map(r => r.id);
     const [chaptersRes, movesRes, cardsRes] = await Promise.all([
-      ctx.db.query<{ repertoire_id: string; cnt: number }>(
-        `SELECT repertoire_id, COUNT(*)::int AS cnt
+      ctx.db.query<ChapterRow>(
+        `SELECT id, repertoire_id, name, entry_fen, entry_ply, entry_moves_uci,
+                entry_pgn, sort_order, created_at, updated_at
          FROM repertoire_chapters
          WHERE repertoire_id = ANY($1::uuid[])
-         GROUP BY repertoire_id`,
+         ORDER BY sort_order ASC, created_at ASC`,
         [repIds]
       ),
       ctx.db.query<MoveRow>(
@@ -359,7 +361,13 @@ export function createRepertoireRoutes(ctx: ServerContext): Hono<AuthEnv> {
       ),
     ]);
 
-    const chapterCountByRep = new Map(chaptersRes.rows.map(r => [r.repertoire_id, r.cnt]));
+    const chaptersByRep = new Map<string, ReturnType<typeof mapChapterRow>[]>();
+    for (const row of chaptersRes.rows) {
+      const list = chaptersByRep.get(row.repertoire_id) ?? [];
+      list.push(mapChapterRow(row));
+      chaptersByRep.set(row.repertoire_id, list);
+    }
+
     const movesByRep = new Map<string, RepertoireMoveEdge[]>();
     for (const row of movesRes.rows) {
       const list = movesByRep.get(row.repertoire_id) ?? [];
@@ -376,6 +384,7 @@ export function createRepertoireRoutes(ctx: ServerContext): Hono<AuthEnv> {
 
     const now = new Date();
     const summaries = repsRes.rows.map(rep => {
+      const repChapters = chaptersByRep.get(rep.id) ?? [];
       const repMoves = movesByRep.get(rep.id) ?? [];
       const repCards = cardsByRep.get(rep.id) ?? [];
       const graph = new RepertoireGraph({
@@ -384,6 +393,7 @@ export function createRepertoireRoutes(ctx: ServerContext): Hono<AuthEnv> {
         side: rep.side,
         startFen: rep.start_fen,
         moves: repMoves,
+        chapters: repChapters,
       });
 
       return {
@@ -391,7 +401,8 @@ export function createRepertoireRoutes(ctx: ServerContext): Hono<AuthEnv> {
         name: rep.name,
         side: rep.side,
         startFen: rep.start_fen,
-        chapterCount: chapterCountByRep.get(rep.id) ?? 0,
+        chapterCount: repChapters.length,
+        chapters: repChapters,
         moveCount: repMoves.length,
         metrics: graph.computeMetrics(repCards, now),
         createdAt: toIso(rep.created_at),
@@ -868,14 +879,22 @@ export function createRepertoireRoutes(ctx: ServerContext): Hono<AuthEnv> {
 
       let chapterRow: ChapterRow | null = null;
       if (body.chapterName) {
+        const entry = computePgnEntryPosition(parsed.startFen, parsed.moves);
         const chRes = await tx.query<ChapterRow>(
           `INSERT INTO repertoire_chapters (
              repertoire_id, name, entry_fen, entry_ply, entry_moves_uci, entry_pgn
            )
-           VALUES ($1, $2, $3, 0, '[]'::jsonb, $4)
+           VALUES ($1, $2, $3, $4, $5::jsonb, $6)
            RETURNING id, repertoire_id, name, entry_fen, entry_ply, entry_moves_uci,
                      entry_pgn, sort_order, created_at, updated_at`,
-          [repertoireId, body.chapterName, parsed.startFen, body.pgn.slice(0, 4000)]
+          [
+            repertoireId,
+            body.chapterName,
+            entry.entryFen,
+            entry.entryPly,
+            JSON.stringify(entry.entryMovesUci),
+            body.pgn.slice(0, 4000),
+          ]
         );
         chapterRow = chRes.rows[0] ?? null;
       }

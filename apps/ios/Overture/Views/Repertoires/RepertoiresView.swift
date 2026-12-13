@@ -6,17 +6,18 @@ public struct RepertoiresView: View {
     @Environment(\.overturePalette) private var palette
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
-    @State private var newModalPresented = false
+    @State private var addOpeningPresented = false
     @State private var newName = ""
     @State private var newSide: Side = .white
     @State private var newPgn = ""
-    @State private var selectedStarterId: String = "empty"
+    @State private var selectedStarterId: String = "ruy-lopez"
     @State private var creating = false
 
-    @State private var renameTarget: RepertoireSummary?
-    @State private var renameDraft = ""
-    @State private var deleteTarget: RepertoireSummary?
-    @State private var exportedPgn: (title: String, pgn: String)?
+    @State private var pgnImportTarget: RepertoireSummary?
+    @State private var pgnImportTitle = ""
+    @State private var pgnImportText = ""
+    @State private var importingPgn = false
+    @State private var exportedPgnItem: (title: String, pgn: String)?
 
     public init() {}
 
@@ -38,40 +39,11 @@ public struct RepertoiresView: View {
         .refreshable {
             await appState.refreshWorkspace()
         }
-        .sheet(isPresented: $newModalPresented) {
-            newRepertoireSheet
+        .sheet(isPresented: $addOpeningPresented) {
+            addOpeningSheet
         }
-        .alert(
-            "Rename Repertoire",
-            isPresented: Binding(
-                get: { renameTarget != nil },
-                set: { if !$0 { renameTarget = nil } }
-            )
-        ) {
-            TextField("Repertoire name", text: $renameDraft)
-            Button("Save") {
-                if let target = renameTarget {
-                    Task { await commitRename(target) }
-                }
-            }
-            Button("Cancel", role: .cancel) { renameTarget = nil }
-        }
-        .confirmationDialog(
-            "Delete \"\(deleteTarget?.name ?? "")\"?",
-            isPresented: Binding(
-                get: { deleteTarget != nil },
-                set: { if !$0 { deleteTarget = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            Button("Delete Repertoire", role: .destructive) {
-                if let target = deleteTarget {
-                    Task { await commitDelete(target) }
-                }
-            }
-            Button("Cancel", role: .cancel) { deleteTarget = nil }
-        } message: {
-            Text("All moves, bookmarks, and review history inside this repertoire will be permanently deleted.")
+        .sheet(item: $pgnImportTarget) { target in
+            importPgnSheet(for: target)
         }
     }
 
@@ -163,16 +135,21 @@ public struct RepertoiresView: View {
     }
 
     private var repertoiresList: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Repertoires")
                     .font(OvertureTypography.display(26))
                     .foregroundStyle(palette.textPrimary)
                 Spacer()
                 Button {
-                    newModalPresented = true
+                    let starter = StarterOpening.all.first!
+                    selectedStarterId = starter.id
+                    newName = starter.title.components(separatedBy: " — ").first ?? starter.title
+                    newSide = starter.side
+                    newPgn = starter.pgn
+                    addOpeningPresented = true
                 } label: {
-                    Label("New", systemImage: "plus")
+                    Label("Add Opening", systemImage: "plus")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.accentForeground)
                         .padding(.horizontal, 13)
@@ -184,10 +161,10 @@ public struct RepertoiresView: View {
 
             if appState.repertoires.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("No saved repertoires yet")
+                    Text("Start with a classic opening")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(palette.textPrimary)
-                    Text("Start from a starter opening below or switch to Build to add moves straight from the board.")
+                    Text("Overture organizes everything into one White tree and one Black tree. Pick an opening to jump straight onto the board.")
                         .font(.caption)
                         .foregroundStyle(palette.textSecondary)
 
@@ -203,7 +180,7 @@ public struct RepertoiresView: View {
                             }
                             Spacer()
                             Button("Add") {
-                                Task { await addStarter(starter) }
+                                Task { await addStarterAndOpen(starter) }
                             }
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(palette.accent)
@@ -219,101 +196,207 @@ public struct RepertoiresView: View {
                 .background(palette.elevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
             } else {
-                ForEach(appState.repertoires) { rep in
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 12) {
-                            MasteryRingView(percent: rep.metrics.masteryPercent, size: 42, lineWidth: 3.2)
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Circle()
-                                        .fill(rep.side == .white ? Color(hex: 0xF4F3EF) : Color(hex: 0x1E2127))
-                                        .overlay(Circle().strokeBorder(palette.strongBorder, lineWidth: 1))
-                                        .frame(width: 10, height: 10)
-                                    Text(rep.name)
-                                        .font(.headline)
-                                        .foregroundStyle(palette.textPrimary)
-                                        .lineLimit(1)
-                                }
-
-                                Text("\(rep.moveCount) moves · \(rep.metrics.movesDue) due · \(rep.metrics.linesMemorized)/\(rep.metrics.linesTotal) lines")
-                                    .font(.caption)
-                                    .foregroundStyle(palette.textSecondary)
-                            }
-
-                            Spacer()
-
-                            Menu {
-                                Button("Open in Build", systemImage: "square.grid.2x2") {
-                                    appState.activeRepertoireId = rep.id
-                                    appState.activeTab = .build
-                                }
-                                Button("Practice Now", systemImage: "play.fill") {
-                                    appState.launchPractice(repertoireId: rep.id)
-                                }
-                                Button("Rename", systemImage: "pencil") {
-                                    renameDraft = rep.name
-                                    renameTarget = rep
-                                }
-                                Divider()
-                                Button("Delete", systemImage: "trash", role: .destructive) {
-                                    deleteTarget = rep
-                                }
-                            } label: {
-                                Image(systemName: "ellipsis.circle")
-                                    .font(.title3)
-                                    .foregroundStyle(palette.textSecondary)
-                            }
-                        }
-
-                        HStack(spacing: 8) {
-                            Button {
-                                appState.activeRepertoireId = rep.id
-                                appState.activeTab = .build
-                            } label: {
-                                Label("Explore", systemImage: "square.grid.2x2")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(palette.textPrimary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(palette.secondary, in: RoundedRectangle(cornerRadius: 9))
-                            }
-                            .buttonStyle(.plain)
-
-                            Button {
-                                appState.launchPractice(repertoireId: rep.id)
-                            } label: {
-                                Label("Practice", systemImage: "play.fill")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(palette.accentForeground)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 9))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(14)
-                    .background(palette.elevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
-                }
+                treeCard(for: .white, rep: appState.repertoireForSide(.white))
+                treeCard(for: .black, rep: appState.repertoireForSide(.black))
             }
         }
     }
 
-    private var newRepertoireSheet: some View {
+    private func treeCard(for side: Side, rep: RepertoireSummary?) -> some View {
+        let title = side == .white ? "White Repertoire" : "Black Repertoire"
+        let chapters = rep?.chapters ?? []
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                if let rep {
+                    MasteryRingView(percent: rep.metrics.masteryPercent, size: 42, lineWidth: 3.2)
+                } else {
+                    Circle()
+                        .fill(side == .white ? Color(hex: 0xF4F3EF) : Color(hex: 0x1E2127))
+                        .overlay(Circle().strokeBorder(palette.strongBorder, lineWidth: 1))
+                        .frame(width: 42, height: 42)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(side == .white ? Color(hex: 0xF4F3EF) : Color(hex: 0x1E2127))
+                            .overlay(Circle().strokeBorder(palette.strongBorder, lineWidth: 1))
+                            .frame(width: 10, height: 10)
+                        Text(title)
+                            .font(.headline)
+                            .foregroundStyle(palette.textPrimary)
+                    }
+
+                    if let rep {
+                        Text("\(rep.moveCount) moves · \(rep.metrics.movesDue) due · \(chapters.count) opening\(chapters.count == 1 ? "" : "s")")
+                            .font(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                    } else {
+                        Text("No lines saved for \(side.label) yet")
+                            .font(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                }
+
+                Spacer()
+
+                if let rep {
+                    Menu {
+                        Button("Open Board", systemImage: "square.grid.2x2") {
+                            appState.openInBuild(side: rep.side, repertoireId: rep.id)
+                        }
+                        Button("Practice Tree", systemImage: "play.fill") {
+                            appState.launchPractice(repertoireId: rep.id)
+                        }
+                        Button("Import PGN", systemImage: "square.and.arrow.down") {
+                            pgnImportTitle = ""
+                            pgnImportText = ""
+                            pgnImportTarget = rep
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.title3)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                }
+            }
+
+            if let rep {
+                if !chapters.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Saved Openings")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.textSecondary)
+
+                        ForEach(chapters) { ch in
+                            HStack(spacing: 8) {
+                                Button {
+                                    appState.openInBuild(side: rep.side, repertoireId: rep.id, chapterId: ch.id)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "bookmark.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(palette.accent)
+                                        Text(ch.name)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(palette.textPrimary)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        if ch.entryPly > 0 {
+                                            Text("Move \( (ch.entryPly + 1) / 2 )")
+                                                .font(OvertureTypography.mono(10.5))
+                                                .foregroundStyle(palette.textSecondary)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    appState.launchPractice(repertoireId: rep.id, chapterId: ch.id)
+                                } label: {
+                                    Image(systemName: "play.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(palette.accent)
+                                        .frame(width: 26, height: 26)
+                                        .background(palette.accentSoft, in: Circle())
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    Task { await deleteChapter(repertoireId: rep.id, chapterId: ch.id, name: ch.name) }
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.caption2)
+                                        .foregroundStyle(palette.textSecondary)
+                                        .frame(width: 24, height: 26)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(palette.secondary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        appState.openInBuild(side: rep.side, repertoireId: rep.id)
+                    } label: {
+                        Label("Explore", systemImage: "square.grid.2x2")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(palette.secondary, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        appState.launchPractice(repertoireId: rep.id)
+                    } label: {
+                        Label("Practice", systemImage: "play.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accentForeground)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(palette.accent, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Button {
+                        appState.openInBuild(side: side)
+                    } label: {
+                        Label("Open Board", systemImage: "square.grid.2x2")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(palette.secondary, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        let starter = StarterOpening.all.first(where: { $0.side == side })
+                        selectedStarterId = starter?.id ?? "empty"
+                        newName = starter.map { $0.title.components(separatedBy: " — ").first ?? $0.title } ?? ""
+                        newSide = side
+                        newPgn = starter?.pgn ?? ""
+                        addOpeningPresented = true
+                    } label: {
+                        Label("Add Opening", systemImage: "plus")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accentForeground)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(palette.accent, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(14)
+        .background(palette.elevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
+    }
+
+    private var addOpeningSheet: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Starter Template")
+                        Text("Starter Opening")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(palette.textSecondary)
 
                         Menu {
-                            Button("Empty Repertoire") {
+                            Button("Custom Opening") {
                                 selectedStarterId = "empty"
                                 newPgn = ""
+                                newName = ""
                             }
                             ForEach(StarterOpening.all) { s in
                                 Button(s.title) {
@@ -325,7 +408,7 @@ public struct RepertoiresView: View {
                             }
                         } label: {
                             HStack {
-                                Text(StarterOpening.all.first(where: { $0.id == selectedStarterId })?.title ?? "Empty Repertoire")
+                                Text(StarterOpening.all.first(where: { $0.id == selectedStarterId })?.title ?? "Custom Opening")
                                     .foregroundStyle(palette.textPrimary)
                                 Spacer()
                                 Image(systemName: "chevron.up.chevron.down")
@@ -337,18 +420,18 @@ public struct RepertoiresView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Name")
+                        Text("Opening Name")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(palette.textSecondary)
-                        TextField("e.g. Caro-Kann Defense", text: $newName)
+                        TextField("e.g. Sicilian Najdorf", text: $newName)
                             .padding(12)
                             .background(palette.secondary, in: RoundedRectangle(cornerRadius: 10))
                             .foregroundStyle(palette.textPrimary)
                     }
 
-                    Picker("Side", selection: $newSide) {
-                        Text("White").tag(Side.white)
-                        Text("Black").tag(Side.black)
+                    Picker("Side Tree", selection: $newSide) {
+                        Text("White Repertoire").tag(Side.white)
+                        Text("Black Repertoire").tag(Side.black)
                     }
                     .pickerStyle(.segmented)
 
@@ -366,11 +449,11 @@ public struct RepertoiresView: View {
                     }
 
                     Button {
-                        Task { await createCustomRepertoire() }
+                        Task { await addOpeningAndExplore() }
                     } label: {
                         HStack {
                             if creating { ProgressView().tint(palette.accentForeground) }
-                            Text(creating ? "Creating…" : "Create Repertoire")
+                            Text(creating ? "Adding…" : "Add & Explore Board")
                                 .font(.subheadline.weight(.semibold))
                         }
                         .frame(maxWidth: .infinity)
@@ -383,23 +466,79 @@ public struct RepertoiresView: View {
                 .padding(20)
             }
             .background(palette.elevated.ignoresSafeArea())
-            .navigationTitle("New Repertoire")
+            .navigationTitle("Add Opening")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { newModalPresented = false }
+                    Button("Cancel") { addOpeningPresented = false }
                 }
             }
         }
     }
 
-    private func addStarter(_ starter: StarterOpening) async {
+    private func importPgnSheet(for rep: RepertoireSummary) -> some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                TextField("Opening name (e.g. Caro-Kann)", text: $pgnImportTitle)
+                    .padding(12)
+                    .background(palette.secondary, in: RoundedRectangle(cornerRadius: 10))
+                    .foregroundStyle(palette.textPrimary)
+
+                TextEditor(text: $pgnImportText)
+                    .font(OvertureTypography.mono(12))
+                    .scrollContentBackground(.hidden)
+                    .padding(10)
+                    .background(palette.secondary, in: RoundedRectangle(cornerRadius: 12))
+                    .foregroundStyle(palette.textPrimary)
+
+                Button {
+                    Task {
+                        importingPgn = true
+                        defer { importingPgn = false }
+                        do {
+                            let res = try await OvertureAPIClient.shared.importPgn(
+                                repertoireId: rep.id,
+                                pgn: pgnImportText,
+                                chapterName: pgnImportTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : pgnImportTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                            )
+                            pgnImportTarget = nil
+                            await appState.refreshWorkspace()
+                            appState.showToast("Imported \(res.importedMoves) moves (\(res.newMoves) new).", tone: .sage)
+                            appState.openInBuild(side: rep.side, repertoireId: rep.id, chapterId: res.chapter?.id)
+                        } catch {
+                            appState.showToast(error.localizedDescription, tone: .crimson)
+                        }
+                    }
+                } label: {
+                    Text(importingPgn ? "Importing…" : "Import & Explore")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .foregroundStyle(palette.accentForeground)
+                        .background(palette.accent, in: RoundedRectangle(cornerRadius: 12))
+                }
+                .disabled(importingPgn || pgnImportText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(20)
+            .background(palette.elevated.ignoresSafeArea())
+            .navigationTitle("Import PGN to \(rep.side.label)")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { pgnImportTarget = nil }
+                }
+            }
+        }
+    }
+
+    private func addStarterAndOpen(_ starter: StarterOpening) async {
         do {
             let cleanTitle = starter.title.components(separatedBy: " — ").first ?? starter.title
-            let created = try await OvertureAPIClient.shared.createRepertoire(name: cleanTitle, side: starter.side)
-            _ = try await OvertureAPIClient.shared.importPgn(repertoireId: created.repertoire.id, pgn: starter.pgn, chapterName: cleanTitle)
-            await appState.refreshWorkspace()
-            appState.activeRepertoireId = created.repertoire.id
+            let added = try await appState.addOpeningToTree(
+                side: starter.side,
+                name: cleanTitle,
+                pgn: starter.pgn
+            )
             appState.showToast("Added \(cleanTitle).", tone: .sage)
+            appState.openInBuild(side: starter.side, repertoireId: added.repertoireId, chapterId: added.chapterId)
         } catch let err as APIError where err.statusCode == 402 {
             appState.openSettings(tab: .subscription)
             appState.showToast(err.message, tone: .brass)
@@ -408,27 +547,25 @@ public struct RepertoiresView: View {
         }
     }
 
-    private func createCustomRepertoire() async {
+    private func addOpeningAndExplore() async {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         creating = true
         defer { creating = false }
 
         do {
-            let created = try await OvertureAPIClient.shared.createRepertoire(name: trimmed, side: newSide)
-            let pgnTrimmed = newPgn.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !pgnTrimmed.isEmpty {
-                _ = try await OvertureAPIClient.shared.importPgn(repertoireId: created.repertoire.id, pgn: pgnTrimmed, chapterName: trimmed)
-            }
-            await appState.refreshWorkspace()
-            appState.activeRepertoireId = created.repertoire.id
-            newModalPresented = false
+            let added = try await appState.addOpeningToTree(
+                side: newSide,
+                name: trimmed,
+                pgn: newPgn
+            )
+            addOpeningPresented = false
             newName = ""
             newPgn = ""
-            selectedStarterId = "empty"
-            appState.showToast("Created \(trimmed).", tone: .sage)
+            appState.showToast("Added \(trimmed).", tone: .sage)
+            appState.openInBuild(side: newSide, repertoireId: added.repertoireId, chapterId: added.chapterId)
         } catch let err as APIError where err.statusCode == 402 {
-            newModalPresented = false
+            addOpeningPresented = false
             appState.openSettings(tab: .subscription)
             appState.showToast(err.message, tone: .brass)
         } catch {
@@ -436,25 +573,11 @@ public struct RepertoiresView: View {
         }
     }
 
-    private func commitRename(_ rep: RepertoireSummary) async {
-        let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        renameTarget = nil
-        guard !trimmed.isEmpty, trimmed != rep.name else { return }
+    private func deleteChapter(repertoireId: String, chapterId: String, name: String) async {
         do {
-            try await OvertureAPIClient.shared.renameRepertoire(id: rep.id, name: trimmed)
+            try await OvertureAPIClient.shared.deleteChapter(repertoireId: repertoireId, chapterId: chapterId)
             await appState.refreshWorkspace()
-            appState.showToast("Renamed to \(trimmed).", tone: .sage)
-        } catch {
-            appState.showToast(error.localizedDescription, tone: .crimson)
-        }
-    }
-
-    private func commitDelete(_ rep: RepertoireSummary) async {
-        deleteTarget = nil
-        do {
-            try await OvertureAPIClient.shared.deleteRepertoire(id: rep.id)
-            await appState.refreshWorkspace()
-            appState.showToast("Deleted \(rep.name).", tone: .brass)
+            appState.showToast("Removed \(name).", tone: .brass)
         } catch {
             appState.showToast(error.localizedDescription, tone: .crimson)
         }

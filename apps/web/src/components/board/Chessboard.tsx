@@ -63,11 +63,13 @@ function gridToSquare(row: number, col: number, orientation: Side): string {
 function arrowStrokeColor(color: BoardOverlayArrow['color']): string {
   switch (color) {
     case 'sage':
-      return 'rgba(95, 167, 119, 0.88)';
+      return 'rgba(95, 167, 119, 0.80)';
     case 'crimson':
       return 'rgba(201, 106, 106, 0.88)';
+    case 'brass-muted':
+      return 'rgba(201, 169, 110, 0.48)';
     case 'engine':
-      return 'rgba(130, 174, 212, 0.82)';
+      return 'rgba(126, 168, 248, 0.82)';
     case 'brass':
     default:
       return 'rgba(201, 169, 110, 0.88)';

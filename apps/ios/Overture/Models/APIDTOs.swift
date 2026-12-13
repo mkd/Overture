@@ -122,10 +122,35 @@ public struct RepertoireSummary: Codable, Sendable, Equatable, Identifiable {
     public var side: Side
     public var startFen: String
     public var chapterCount: Int
+    public var chapters: [ChapterItem]?
     public var moveCount: Int
     public var metrics: RepertoireMetrics
     public var createdAt: String?
     public var updatedAt: String?
+
+    public init(
+        id: String,
+        name: String,
+        side: Side,
+        startFen: String,
+        chapterCount: Int,
+        chapters: [ChapterItem]? = nil,
+        moveCount: Int,
+        metrics: RepertoireMetrics,
+        createdAt: String? = nil,
+        updatedAt: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.side = side
+        self.startFen = startFen
+        self.chapterCount = chapterCount
+        self.chapters = chapters
+        self.moveCount = moveCount
+        self.metrics = metrics
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
 }
 
 public struct ChapterItem: Codable, Sendable, Equatable, Identifiable {

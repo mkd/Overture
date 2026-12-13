@@ -4,6 +4,7 @@ import OvertureCore
 public struct BoardOverlayArrow: Identifiable, Hashable, Sendable {
     public enum ColorStyle: String, Sendable {
         case brass
+        case brassMuted
         case sage
         case crimson
         case engine
@@ -541,10 +542,11 @@ public struct ChessboardView: View {
 
         let arrowColor: Color
         switch style {
-        case .brass: arrowColor = palette.accent.opacity(0.82)
-        case .sage: arrowColor = palette.sage.opacity(0.84)
+        case .brass: arrowColor = palette.accent.opacity(0.86)
+        case .brassMuted: arrowColor = palette.accent.opacity(0.48)
+        case .sage: arrowColor = palette.sage.opacity(0.80)
         case .crimson: arrowColor = palette.crimson.opacity(0.86)
-        case .engine: arrowColor = Color(hex: 0x52B788, opacity: 0.78)
+        case .engine: arrowColor = Color(hex: 0x7EA8F8, opacity: 0.80)
         }
 
         context.fill(path, with: .color(arrowColor))

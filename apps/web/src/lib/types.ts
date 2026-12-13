@@ -110,6 +110,7 @@ export interface RepertoireSummary {
   side: Side;
   startFen: CanonicalFen;
   chapterCount: number;
+  chapters?: ChapterItem[];
   moveCount: number;
   metrics: RepertoireMetrics;
   createdAt: string | null;
@@ -266,5 +267,5 @@ export interface DeleteAccountResponse {
 }
 
 export interface BoardOverlayArrow extends Omit<BoardArrow, 'color'> {
-  color?: ArrowColor | 'engine';
+  color?: ArrowColor | 'brass-muted' | 'engine';
 }

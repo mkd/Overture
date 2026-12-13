@@ -16,23 +16,25 @@ public struct HyperionBadgeView: View {
         Button {
             sheetPresented = true
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: compact ? 4 : 5) {
                 Image(systemName: "cpu")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: compact ? 10.5 : 11, weight: .semibold))
                 Text(compact ? version : "\(version) · by C. Camacho")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: compact ? 11 : 11.5, weight: .medium))
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 Image(systemName: "info.circle")
-                    .font(.system(size: 11))
+                    .font(.system(size: compact ? 10.5 : 11))
             }
             .foregroundStyle(palette.accent)
-            .padding(.horizontal, 10)
+            .padding(.horizontal, compact ? 8 : 10)
             .padding(.vertical, 5)
             .background(palette.accentSoft, in: Capsule())
             .overlay(
                 Capsule()
                     .strokeBorder(palette.accent.opacity(0.32), lineWidth: 1)
             )
+            .fixedSize(horizontal: true, vertical: false)
         }
         .buttonStyle(.plain)
         .sheet(isPresented: $sheetPresented) {

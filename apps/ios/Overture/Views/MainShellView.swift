@@ -116,29 +116,33 @@ public struct MainShellView: View {
     }
 
     private var topHeaderBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 7) {
             Text("Overture")
-                .font(OvertureTypography.display(24))
+                .font(OvertureTypography.display(22))
                 .foregroundStyle(palette.textPrimary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
 
             HyperionBadgeView(version: "Hyperion", compact: true)
 
-            Spacer()
+            Spacer(minLength: 4)
 
             headerTrailingControls
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6)
         .overtureGlass(in: Capsule())
     }
 
     @ViewBuilder
     private var headerTrailingControls: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             if appState.isOffline {
                 Label("Offline", systemImage: "icloud.slash")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(palette.accent)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(palette.accentSoft, in: Capsule())
@@ -151,7 +155,9 @@ public struct MainShellView: View {
                     Text("Sign In")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.accentForeground)
-                        .padding(.horizontal, 12)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 11)
                         .padding(.vertical, 6)
                         .background(palette.accent, in: Capsule())
                 }
@@ -175,6 +181,8 @@ public struct MainShellView: View {
                     }
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.accent)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
                     .background(palette.accentSoft, in: Capsule())
@@ -187,7 +195,7 @@ public struct MainShellView: View {
                     AvatarView(
                         displayName: appState.user?.displayName ?? appState.user?.email,
                         avatarUrl: appState.user?.avatarUrl,
-                        size: 30
+                        size: 28
                     )
                 }
                 .buttonStyle(.plain)

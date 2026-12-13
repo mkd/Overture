@@ -192,11 +192,13 @@ public final class OfflineSyncStore {
 
         let movesByRep = Dictionary(grouping: moves.map { $0.toCore() }, by: \.repertoireId)
         let cardsByRep = Dictionary(grouping: cards.map { $0.toCore() }, by: \.repertoireId)
-        let chCountByRep = Dictionary(grouping: chapters, by: \.repertoireId).mapValues(\.count)
+        let chaptersByRep = Dictionary(grouping: chapters.map { $0.toChapterItem() }, by: \.repertoireId)
+            .mapValues { list in list.sorted { ($0.sortOrder ?? 0) < ($1.sortOrder ?? 0) } }
 
         return reps.map { rep in
             let repMoves = movesByRep[rep.id] ?? []
             let repCards = cardsByRep[rep.id] ?? []
+            let repChapters = chaptersByRep[rep.id] ?? []
             let graph = RepertoireGraph(
                 RepertoireGraphData(id: rep.id, name: rep.name, side: rep.side, startFen: rep.startFen, moves: repMoves)
             )
@@ -205,7 +207,8 @@ public final class OfflineSyncStore {
                 name: rep.name,
                 side: rep.side,
                 startFen: rep.startFen,
-                chapterCount: chCountByRep[rep.id] ?? 0,
+                chapterCount: repChapters.count,
+                chapters: repChapters,
                 moveCount: repMoves.count,
                 metrics: graph.computeMetrics(cards: repCards, now: now),
                 createdAt: rep.createdAt,

@@ -503,15 +503,24 @@ public actor OvertureAPIClient {
         let _: Res = try await request(path: "repertoires/\(repertoireId)/moves/\(moveId)", method: "DELETE")
     }
 
-    public func importPgn(repertoireId: String, pgn: String, chapterName: String?) async throws -> (importedMoves: Int, newMoves: Int, warnings: [String]) {
+    public func importPgn(
+        repertoireId: String,
+        pgn: String,
+        chapterName: String?
+    ) async throws -> (importedMoves: Int, newMoves: Int, warnings: [String], chapter: ChapterItem?) {
         struct Payload: Encodable { let pgn: String; let chapterName: String? }
-        struct Res: Decodable { let importedMoves: Int; let newMoves: Int; let warnings: [String] }
+        struct Res: Decodable {
+            let importedMoves: Int
+            let newMoves: Int
+            let warnings: [String]
+            let chapter: ChapterItem?
+        }
         let res: Res = try await request(
             path: "repertoires/\(repertoireId)/import-pgn",
             method: "POST",
             bodyData: try encodeJSON(Payload(pgn: pgn, chapterName: chapterName))
         )
-        return (res.importedMoves, res.newMoves, res.warnings)
+        return (res.importedMoves, res.newMoves, res.warnings, res.chapter)
     }
 
     public func exportPgn(repertoireId: String, chapterId: String? = nil) async throws -> (pgn: String, event: String) {
