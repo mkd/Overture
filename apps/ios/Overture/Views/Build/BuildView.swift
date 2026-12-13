@@ -1,6 +1,9 @@
+import os
 import SwiftUI
 import UniformTypeIdentifiers
 import OvertureCore
+
+private let buildLogger = Logger(subsystem: "com.cmcgrowth.overture", category: "Build")
 
 private struct HistoryNode: Equatable {
     let fen: String
@@ -32,6 +35,7 @@ public struct BuildView: View {
 
     @State private var history: [HistoryNode] = [HistoryNode(fen: START_CANONICAL_FEN, san: nil, uci: nil, from: nil, to: nil)]
     @State private var cursor = 0
+    @State private var boardSideHeight: CGFloat = 340
 
     // Opening Explorer (Lichess)
     @State private var lichessSource: LichessSource = .masters
@@ -97,11 +101,18 @@ public struct BuildView: View {
         return activeGraph?.getEdge(fromFen: prevFen, uci: uci)
     }
 
+    private var lastMovePair: (from: String, to: String)? {
+        guard let from = currentNode.from, let to = currentNode.to else { return nil }
+        return (from, to)
+    }
+
     private var unsavedMoveCount: Int {
-        guard let graph = activeGraph else { return max(0, cursor) }
+        let upper = min(cursor, history.count - 1)
+        guard upper >= 1 else { return 0 }
+        guard let graph = activeGraph else { return upper }
         var missing = 0
-        for idx in 1...max(0, cursor) {
-            if idx <= cursor, let uci = history[idx].uci {
+        for idx in 1...upper {
+            if let uci = history[idx].uci {
                 if graph.getEdge(fromFen: history[idx - 1].fen, uci: uci) == nil {
                     missing += 1
                 }
@@ -203,8 +214,8 @@ public struct BuildView: View {
             // Repertoire & Side Selector Strip
             repertoireToolbar
 
-            // Flat Board + Optional Vertical EvalBar (or top EvalBar when Hyperion ran)
-            HStack(spacing: 8) {
+            // Flat Board + Optional Vertical EvalBar (matched height to board)
+            HStack(alignment: .center, spacing: 8) {
                 if let primary = analysis?.lines.first {
                     EvalBarView(
                         scoreWhiteCp: primary.scoreWhiteCp,
@@ -212,6 +223,7 @@ public struct BuildView: View {
                         orientation: orientation,
                         vertical: true
                     )
+                    .frame(height: max(120, boardSideHeight))
                 }
 
                 ChessboardView(
@@ -220,16 +232,21 @@ public struct BuildView: View {
                     pieceStyle: appState.pieceStyle,
                     boardPreset: appState.boardPreset,
                     interactive: true,
-                    lastMove: (currentNode.from != nil && currentNode.to != nil)
-                        ? (currentNode.from!, currentNode.to!)
-                        : nil,
+                    lastMove: lastMovePair,
                     arrows: boardArrows,
                     onMove: { from, to, promo in
                         playBoardMove(from: from, to: to, promotion: promo)
                     }
                 )
+                .frame(maxHeight: horizontalSizeClass == .regular ? 520 : 410)
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    min(proxy.size.width, proxy.size.height)
+                } action: { newHeight in
+                    if newHeight > 0 {
+                        boardSideHeight = newHeight
+                    }
+                }
             }
-            .frame(maxHeight: horizontalSizeClass == .regular ? 520 : 410)
 
             // Floating Liquid Glass Transport Bar
             HStack(spacing: 6) {
@@ -388,7 +405,7 @@ public struct BuildView: View {
                     .buttonStyle(.plain)
                     .id(0)
 
-                    ForEach(1..<history.count, id: \.self) { idx in
+                    ForEach(Array(history.indices.dropFirst()), id: \.self) { idx in
                         let node = history[idx]
                         let isCurrent = idx == cursor
                         let moveNum = (idx + 1) / 2
@@ -833,11 +850,13 @@ public struct BuildView: View {
     private func loadRepertoire(id: String, preserveCursor: Bool) async {
         loadingDetail = true
         defer { loadingDetail = false }
+        buildLogger.info("Loading repertoire \(id, privacy: .public) (preserveCursor: \(preserveCursor))")
 
         do {
             let fetched = try await OvertureAPIClient.shared.getRepertoire(id: id)
             detail = fetched
             appState.offlineStore.upsertRepertoireDetail(fetched)
+            buildLogger.info("Loaded repertoire \(id, privacy: .public): \(fetched.moves.count) moves")
             if !preserveCursor {
                 selectedSide = fetched.repertoire.side
                 orientation = fetched.repertoire.side
@@ -845,8 +864,10 @@ public struct BuildView: View {
                 cursor = 0
             }
         } catch {
+            buildLogger.warning("Remote repertoire fetch failed for \(id, privacy: .public): \(error.localizedDescription, privacy: .public)")
             if let local = appState.offlineStore.loadRepertoireDetail(id: id) {
                 detail = local
+                buildLogger.info("Loaded cached offline repertoire \(id, privacy: .public): \(local.moves.count) moves")
                 if !preserveCursor {
                     selectedSide = local.repertoire.side
                     orientation = local.repertoire.side
@@ -885,7 +906,7 @@ public struct BuildView: View {
         let info = result.info
         let fromSq = String(info.uci.prefix(2))
         let toSq = String(info.uci.dropFirst(2).prefix(2))
-        let isCapture = pos[Square(algebraic: toSq)!] != nil
+        let isCapture = Square(algebraic: toSq).flatMap { pos[$0] } != nil
         FeedbackEngine.shared.playMove(isCapture: isCapture, isCheck: result.position.isInCheck)
 
         appendHistoryNode(
@@ -1047,7 +1068,8 @@ public struct BuildView: View {
             appState.exitGuestToSignIn()
             return
         }
-        guard cursor > 0 else { return }
+        let upper = min(cursor, history.count - 1)
+        guard upper >= 1 else { return }
 
         savingLine = true
         defer { savingLine = false }
@@ -1061,7 +1083,7 @@ public struct BuildView: View {
 
             let graph = (detail?.repertoire.id == repId) ? activeGraph : nil
             var savedCount = 0
-            for idx in 1...cursor {
+            for idx in 1...upper {
                 guard let uci = history[idx].uci else { continue }
                 let fromFen = history[idx - 1].fen
                 if graph?.getEdge(fromFen: fromFen, uci: uci) == nil {

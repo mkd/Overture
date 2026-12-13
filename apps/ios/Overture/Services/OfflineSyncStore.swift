@@ -1,7 +1,10 @@
 import Foundation
+import os
 import SwiftData
 import WidgetKit
 import OvertureCore
+
+private let syncLogger = Logger(subsystem: "com.cmcgrowth.overture", category: "OfflineSync")
 
 @MainActor
 public final class OfflineSyncStore {
@@ -37,10 +40,15 @@ public final class OfflineSyncStore {
     }
 
     public func applyFullSync(_ sync: SyncResponse) {
-        try? context.delete(model: CachedRepertoire.self)
-        try? context.delete(model: CachedChapter.self)
-        try? context.delete(model: CachedMove.self)
-        try? context.delete(model: CachedSrsCard.self)
+        do {
+            try context.delete(model: CachedRepertoire.self)
+            try context.delete(model: CachedChapter.self)
+            try context.delete(model: CachedMove.self)
+            try context.delete(model: CachedSrsCard.self)
+            try context.save()
+        } catch {
+            syncLogger.error("Failed clearing SwiftData cache before full sync: \(error.localizedDescription, privacy: .public)")
+        }
 
         for rep in sync.repertoires {
             context.insert(
@@ -95,7 +103,11 @@ public final class OfflineSyncStore {
             context.insert(CachedSrsCard(from: card))
         }
 
-        try? context.save()
+        do {
+            try context.save()
+        } catch {
+            syncLogger.error("Failed saving SwiftData cache after full sync: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     public func upsertRepertoireDetail(_ detail: RepertoireDetailResponse) {
@@ -118,9 +130,14 @@ public final class OfflineSyncStore {
             )
         }
 
-        try? context.delete(model: CachedChapter.self, where: #Predicate { $0.repertoireId == repId })
-        try? context.delete(model: CachedMove.self, where: #Predicate { $0.repertoireId == repId })
-        try? context.delete(model: CachedSrsCard.self, where: #Predicate { $0.repertoireId == repId })
+        do {
+            try context.delete(model: CachedChapter.self, where: #Predicate { $0.repertoireId == repId })
+            try context.delete(model: CachedMove.self, where: #Predicate { $0.repertoireId == repId })
+            try context.delete(model: CachedSrsCard.self, where: #Predicate { $0.repertoireId == repId })
+            try context.save()
+        } catch {
+            syncLogger.error("Failed clearing repertoire \(repId, privacy: .public) before upsert: \(error.localizedDescription, privacy: .public)")
+        }
 
         let encoder = JSONEncoder()
         for ch in detail.chapters {
@@ -160,7 +177,11 @@ public final class OfflineSyncStore {
             context.insert(CachedSrsCard(from: card))
         }
 
-        try? context.save()
+        do {
+            try context.save()
+        } catch {
+            syncLogger.error("Failed saving repertoire \(repId, privacy: .public) detail: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     public func loadSummaries(now: Date = Date()) -> [RepertoireSummary] {

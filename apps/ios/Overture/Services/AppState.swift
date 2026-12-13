@@ -1,7 +1,10 @@
 import Foundation
 import Observation
+import os
 import SwiftUI
 import OvertureCore
+
+private let appLogger = Logger(subsystem: "com.cmcgrowth.overture", category: "AppState")
 
 public enum AppTab: String, CaseIterable, Hashable, Identifiable {
     case build
@@ -138,6 +141,7 @@ public final class AppState {
     }
 
     public func bootstrap() async {
+        appLogger.info("bootstrap start")
         await OvertureAPIClient.shared.setOnUnauthorized { [weak self] in
             Task { @MainActor in
                 self?.handleSignedOut()
@@ -149,6 +153,7 @@ public final class AppState {
         }
 
         let hasSession = await OvertureAPIClient.shared.hasStoredSession()
+        appLogger.info("bootstrap hasStoredSession=\(hasSession)")
         if !hasSession {
             self.authPhase = .signedOut
             self.health = await healthTask.value
@@ -156,12 +161,14 @@ public final class AppState {
         }
 
         do {
-            let acc = try await OvertureAPIClient.shared.getAccount(silent401: true)
+            let acc = try await OvertureAPIClient.shared.getAccount(silent401: true, timeoutInterval: 10)
             applyAccount(acc)
             self.authPhase = .authenticated
+            appLogger.info("bootstrap authenticated user=\(acc.user.id, privacy: .public)")
             await refreshWorkspace()
             self.health = await healthTask.value
         } catch {
+            appLogger.warning("bootstrap account fetch failed: \(error.localizedDescription, privacy: .public)")
             let cachedReps = offlineStore.loadSummaries()
             if !cachedReps.isEmpty {
                 // Offline launch with cached user repertoires
@@ -171,16 +178,19 @@ public final class AppState {
                     activeRepertoireId = cachedReps.first?.id
                 }
                 self.authPhase = .authenticated
+                appLogger.info("bootstrap entered offline fallback with \(cachedReps.count) repertoires")
                 WidgetSnapshotWriter.write(repertoires: cachedReps, stats: nil)
                 showToast("Offline mode — studying from your local library.", tone: .brass)
             } else {
                 self.authPhase = .signedOut
+                appLogger.info("bootstrap no cached repertoires; returning to signedOut")
             }
             self.health = await healthTask.value
         }
     }
 
     public func completeAuthSession(_ session: AuthSessionResponse) async {
+        appLogger.info("completeAuthSession user=\(session.user.id, privacy: .public)")
         self.user = session.user
         self.entitlement = session.entitlement
         applyAppearanceFromUser(session.user)
@@ -188,7 +198,7 @@ public final class AppState {
         self.activeTab = .build
         self.isOffline = false
         await refreshWorkspace()
-        if let acc = try? await OvertureAPIClient.shared.getAccount(silent401: true) {
+        if let acc = try? await OvertureAPIClient.shared.getAccount(silent401: true, timeoutInterval: 10) {
             applyAccount(acc)
         }
     }
@@ -232,8 +242,10 @@ public final class AppState {
                 activeRepertoireId = fetchedReps.first?.id
             }
 
+            appLogger.info("refreshWorkspace done: \(fetchedReps.count) repertoires, active=\(self.activeRepertoireId ?? "nil", privacy: .public)")
             WidgetSnapshotWriter.write(repertoires: fetchedReps, stats: fetchedStats)
         } catch {
+            appLogger.warning("refreshWorkspace failed: \(error.localizedDescription, privacy: .public)")
             self.isOffline = true
             let cachedReps = offlineStore.loadSummaries()
             self.repertoires = cachedReps

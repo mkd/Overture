@@ -82,11 +82,13 @@ public actor OvertureAPIClient {
         if raw.hasPrefix("http://") || raw.hasPrefix("https://") {
             return URL(string: raw)
         }
-        // Handle `/api/v1/avatars/...` relative to site root (`https://cmc-growth.com/overture`)
-        if let rootURL = URL(string: baseURL.absoluteString.replacingOccurrences(of: "/api/v1", with: "")) {
-            return rootURL.appendingPathComponent(raw.trimmingCharacters(in: CharacterSet(charactersIn: "/")))
-        }
-        return nil
+        // Handle `/api/v1/avatars/...?v=...` relative to site root (`https://cmc-growth.com/overture`)
+        let baseStr = baseURL.absoluteString
+        let rootStr = baseStr.hasSuffix("/api/v1")
+            ? String(baseStr.dropLast("/api/v1".count))
+            : baseStr.replacingOccurrences(of: "/api/v1", with: "")
+        let normalizedPath = raw.hasPrefix("/") ? raw : "/\(raw)"
+        return URL(string: rootStr + normalizedPath)
     }
 
     // MARK: - Token Refresh & Core HTTP
@@ -131,18 +133,22 @@ public actor OvertureAPIClient {
         path: String,
         method: String = "GET",
         queryItems: [URLQueryItem] = [],
-        includeAuth: Bool = true
+        includeAuth: Bool = true,
+        timeoutInterval: TimeInterval = 30
     ) -> URLRequest {
-        var components = URLComponents(
-            url: baseURL.appendingPathComponent(path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))),
-            resolvingAgainstBaseURL: false
-        )!
-        if !queryItems.isEmpty {
+        let trimmedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let endpointURL = baseURL.appendingPathComponent(trimmedPath)
+        let finalURL: URL
+        if !queryItems.isEmpty,
+           var components = URLComponents(url: endpointURL, resolvingAgainstBaseURL: false) {
             components.queryItems = queryItems
+            finalURL = components.url ?? endpointURL
+        } else {
+            finalURL = endpointURL
         }
-        var request = URLRequest(url: components.url!)
+        var request = URLRequest(url: finalURL)
         request.httpMethod = method
-        request.timeoutInterval = 30
+        request.timeoutInterval = timeoutInterval
         request.setValue("Overture-iOS/1.0", forHTTPHeaderField: "User-Agent")
         if includeAuth, let tokens = tokenStore.load() {
             request.setValue("Bearer \(tokens.accessToken)", forHTTPHeaderField: "Authorization")
@@ -157,9 +163,16 @@ public actor OvertureAPIClient {
         bodyData: Data? = nil,
         auth: Bool = true,
         retryOn401: Bool = true,
-        silent401: Bool = false
+        silent401: Bool = false,
+        timeoutInterval: TimeInterval = 30
     ) async throws -> T {
-        var req = makeRequest(path: path, method: method, queryItems: queryItems, includeAuth: auth)
+        var req = makeRequest(
+            path: path,
+            method: method,
+            queryItems: queryItems,
+            includeAuth: auth,
+            timeoutInterval: timeoutInterval
+        )
         if let bodyData {
             req.httpBody = bodyData
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -179,7 +192,8 @@ public actor OvertureAPIClient {
                     bodyData: bodyData,
                     auth: auth,
                     retryOn401: false,
-                    silent401: silent401
+                    silent401: silent401,
+                    timeoutInterval: timeoutInterval
                 )
             }
             tokenStore.save(nil)
@@ -304,8 +318,8 @@ public actor OvertureAPIClient {
 
     // MARK: - Account
 
-    public func getAccount(silent401: Bool = false) async throws -> AccountResponse {
-        try await request(path: "account", silent401: silent401)
+    public func getAccount(silent401: Bool = false, timeoutInterval: TimeInterval = 30) async throws -> AccountResponse {
+        try await request(path: "account", silent401: silent401, timeoutInterval: timeoutInterval)
     }
 
     public func updateAccount(

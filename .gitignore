@@ -37,3 +37,5 @@ apps/ios/OvertureCore/.build
 apps/ios/OvertureCore/.swiftpm
 *.xcodeproj/xcuserdata
 *.xcworkspace/xcuserdata
+**/xcuserdata
+**/project.xcworkspace/xcuserdata

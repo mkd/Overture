@@ -449,14 +449,15 @@ public struct PracticeView: View {
 
     // MARK: - Active Drill View
 
+    @ViewBuilder
     private var activeDrillView: some View {
-        let seq = currentSequence!
-        let mins = secondsRemaining / 60
-        let secs = secondsRemaining % 60
-        let totalInSession = (sequences ?? []).reduce(0) { $0 + $1.steps.count }
-        let completedSoFar = (sequences ?? []).prefix(seqIndex).reduce(0) { $0 + $1.steps.count } + stepIndex
+        if let seq = currentSequence {
+            let mins = secondsRemaining / 60
+            let secs = secondsRemaining % 60
+            let totalInSession = (sequences ?? []).reduce(0) { $0 + $1.steps.count }
+            let completedSoFar = (sequences ?? []).prefix(seqIndex).reduce(0) { $0 + $1.steps.count } + stepIndex
 
-        return VStack(spacing: 12) {
+            VStack(spacing: 12) {
             // Top Drill Status Pill
             HStack {
                 Text("Move \(min(totalInSession, completedSoFar + 1)) of \(max(1, totalInSession))")
@@ -577,9 +578,12 @@ public struct PracticeView: View {
             .padding(.horizontal, 14)
             .frame(maxWidth: 520)
 
-            Spacer()
+                Spacer()
+            }
+            .padding(.top, 6)
+        } else {
+            launcherView
         }
-        .padding(.top, 6)
     }
 
     private func feedbackColor(_ tone: DrillFeedbackState.Tone) -> Color {
